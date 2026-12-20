@@ -1,79 +1,127 @@
-# LEDE X86_64 自动编译工程
+# LEDE X86_64 自动云编译工程
 
-使用 **Ubuntu 24.04 + GitHub Actions** 全自动化编译 `coolsnowwolf/lede`（大雕 LEDE）**X86_64 Generic / squashfs** 固件，手动触发、无人值守、自动发布 Release。
+使用 **Ubuntu 24.04 LTS + GitHub Actions** 全自动编译 `coolsnowwolf/lede`（大雕 LEDE）**X86_64 Generic / squashfs** 固件。仅支持手动触发、全程无人值守、自动发布 Release。
 
 ## 一、固件规格
 
 | 项目 | 值 |
 |---|---|
-| 源码 | coolsnowwolf/lede @ master |
-| 架构 | x86/64 Generic，squashfs-combined 镜像 |
-| 内核 | **6.12**（强制切换，编译前后双重校验） |
-| 后台 IP | 192.168.2.1 |
-| 默认密码 | 空（首次登录无需密码） |
+| 源码 | `coolsnowwolf/lede` @ `master`（固定分支） |
+| 架构 | x86/64 Generic，squashfs-combined `img.gz`（BIOS + UEFI） |
+| 内核 | **保留官方内核**（不强制切换版本），所有 kmod 与官方内核严格匹配 |
+| 后台 IP | `192.168.2.1` |
+| 默认密码 | `12345678`（SHA-512 加密写入 `/etc/shadow`） |
+| 主机名 | `OpenWrt` |
+| 时区 | `Asia/Shanghai`（`CST-8`） |
 | 默认主题 | Argon |
-| 时区 | Asia/Shanghai (CST-8) |
-| Overlay/根分区 | 2048 MiB（2G） |
-| 产物 | 仅 `img.gz`，文件名前缀为编译时间戳 |
+| 默认语言 | 简体中文 |
+| 根分区 / Overlay | `2048 MiB`（2G） |
+| 产物命名 | `时间戳-原镜像名.img.gz`（如 `20261220-213000-openwrt-x86-64-generic-squashfs-combined.img.gz`） |
 
 ## 二、仓库结构
 
 ```
 .
-├── .github/workflows/build-lede-x86-64.yml   # 工作流（仅 workflow_dispatch，全中文注释）
-├── config/X86_64.config                      # 插件与驱动总清单（增删插件改这里）
+├── .github/workflows/build-lede-x86-64.yml   # 工作流（仅 workflow_dispatch，每步中文注释）
+├── config/X86_64.config                      # 插件、驱动、镜像配置（增删插件改这里）
 └── scripts/
-    ├── lib/common.sh                         # 公共库：日志/校验/稀疏克隆/包集成
-    ├── 01-init-env.sh                        # 写 feeds.conf → update → install → 扫描成果
-    ├── 02-kernel-6.12.sh                     # 强制 6.12 内核 + 打印/校验内核版本
-    ├── 03-fetch-plugins.sh                   # 第三方插件：批量预拉 + 差分补漏
-    ├── 04-defaults.sh                        # IP/空密码/主机名/时区/主题 + 清除预设配置
-    ├── 05-configure.sh                       # 生成 .config → 冲突处理 → 严格依赖校验
-    ├── 06-build.sh                           # 严格模式编译 + 失败错误摘要
-    └── 07-verify.sh                          # 产物校验 + Release 说明 + 整理上传目录
+    ├── lib/common.sh                         # 公共库：日志/错误上报/前置校验/稀疏克隆/包集成
+    ├── 01-init-env.sh                        # 大雕 Feeds 写入 → 批量更新 → 安装 → 扫描成果
+    ├── 02-fetch-plugins.sh                   # 第三方插件：多级源优先级 + 批量预拉 + 后置差分补漏
+    ├── 03-apply-defaults.sh                  # 独立默认设置脚本：IP/密码/主机名/时区/主题/中文
+    ├── 04-turboacc.sh                        # Turbo ACC 精简：仅保留流量分载/全锥形 NAT/BBR
+    ├── 05-configure.sh                       # 生成 .config + 冲突处理 + 自动中文包 + 严格校验
+    ├── 06-build.sh                           # 严格模式编译 + 生成精简 ERROR 定位日志
+    └── 07-verify.sh                          # 产物校验（文件/格式/容量/内核模块）+ 发布说明
 ```
 
 ## 三、使用方法
 
-1. Fork 本仓库；进入 **Actions → LEDE X86_64 固件自动编译 → Run workflow**。
-2. 可选入参：主机名（默认 `OpenWrt`）、是否发布 Release、是否启用 DL 缓存。
-3. 编译完成后：
-   - Artifacts：`LEDE-X86_64-固件`
-   - Releases：自动创建 `LEDE-x86_64-<时间戳>`，含内核版本、固件版本、插件清单、SHA256。
-4. 失败时只上传 `ERROR-编译失败日志`（`build-error.log`），含缺失依赖、路径错误、模块冲突等定位信息。
+1. Fork 或使用本仓库；进入 **Actions → LEDE X86_64 固件自动编译 → Run workflow** 手动触发。
+2. 工作流固定拉取 `coolsnowwolf/lede` 的 `master` 分支，全程无人值守。
+3. 编译成功后：
+   - **GitHub Release**：自动创建 `LEDE-x86_64-<时间戳>`，上传所有 `img.gz`（文件名前带时间戳），说明中包含内核版本、固件版本、默认 IP/密码/主题/时区、SHA256 及纯净插件清单（不展示 kmod）。
+   - **Artifacts**：`LEDE-X86_64-固件`（仅 `img.gz`，其余产物全部过滤）。
+4. 编译失败时只上传 `ERROR-失败日志`（`build-error.log`），包含缺失依赖、路径错误、分支异常、模块冲突等精准定位信息，不上传完整编译日志。
 
-## 四、插件与依赖策略
+## 四、默认设置自定义
 
-**预装 16 项**（面板 + 核心程序 + 依赖 + 内核模块一体打包）：
-smartdns、ddnsto、adguardhome、oaf 应用过滤（含 kmod-oaf）、turboacc（仅分载/全锥 NAT/BBR）、mwan3、argon-config、argon 主题、bandix、easytier、wol、upnp、ttyd、autoreboot、wechatpush、nlbwmon。
+编辑 [scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh) 顶部变量即可修改：
 
-**多级源优先级**（`03-fetch-plugins.sh`）：
-1. Feeds（coolsnowwolf packages/luci/routing）批量拉取并扫描，已提供的包不再走第三方；
-2. `kenzok8/small-package`（main，优先级最高）→ `kenzok8/openwrt-packages`（master）；
-3. 独立维护仓库兜底：OpenAppFilter、timsaya/bandix（前后端）、chenmozhijin/turboacc。
+```bash
+LAN_IP="${LAN_IP:-192.168.2.1}"            # 默认后台 IP
+ROOT_PASSWORD="${ROOT_PASSWORD:-12345678}" # 默认 root 密码
+FW_HOSTNAME="${FW_HOSTNAME:-OpenWrt}"      # 默认主机名
+TZ_NAME="${TZ_NAME:-Asia/Shanghai}"        # 时区名称
+TZ_CODE="${TZ_CODE:-CST-8}"                # 时区代码
+DEFAULT_THEME="${DEFAULT_THEME:-argon}"    # 默认 LuCI 主题
+DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
+```
 
-拉取方式：`--depth=1` 裁剪提交历史 + `--filter=blob:none` 部分克隆 + `sparse-checkout` 按需检出指定目录，不做整仓下载；拉取前强制校验仓库连通性、分支存在、目录完整（必须有 `Makefile`），异常直接终止并给出修复建议。
+脚本会在拉取源码后直接替换源码中的 `config_generate`、`etc/shadow`、LuCI 默认配置，并写入首启 `uci-defaults` 兜底。
 
-**依赖冲突**：`package/custom` 中若与 Feeds 官方包重名，自动移除第三方副本，保留官方版本；不引入与官方内核冲突的外部 kmod（唯一例外：`nft-fullcone` 为全锥形 NAT 必需，随 turboacc 官方脚本引入）。
+## 五、预装插件（16 项，完整依赖）
 
-## 五、关键实现说明
+1. `luci-app-smartdns`（含核心 `smartdns`）
+2. `luci-app-ddnsto`（默认中文，含核心 `ddnsto`）
+3. `luci-app-adguardhome`（含核心 `adguardhome` + 完整依赖）
+4. `luci-app-oaf` 应用过滤（含 `kmod-oaf` 内核模块 + 核心服务 `appfilter`）
+5. `luci-app-turboacc`（**仅保留流量分载、全锥形 NAT、BBR，已移除 SFE/Shortcut-FE**）
+6. `luci-app-mwan3`（含核心 `mwan3`）
+7. `luci-app-argon-config`
+8. `luci-theme-argon`
+9. `luci-app-bandix`（流量监控，前后端 `luci-app-bandix` + `bandix`）
+10. `luci-app-easytier`（异地组网，含核心 `easytier` + `kmod-tun`）
+11. `luci-app-wol`（含 `etherwake`）
+12. `luci-app-upnp`（含 `miniupnpd-nftables`）
+13. `luci-app-ttyd`（含核心 `ttyd`）
+14. `luci-app-autoreboot`
+15. `luci-app-wechatpush`
+16. `luci-app-nlbwmon`（带宽监控，含核心 `nlbwmon`）
 
-- **内核 6.12**：改写 `target/linux/x86` 下 Makefile 的 `KERNEL_PATCHVER / KERNEL_TESTING_PATCHVER`，并校验 `include/kernel-6.12` 存在；解析出完整版本号（如 `6.12.xx`）写入 `.kernel-version`，编译后再用 `bin/targets/x86/64/packages/kmod-*.ipk` 复核，非 6.12 直接判失败。
-- **Turbo ACC 不含 SFE**：执行官方 `add_turboacc.sh --no-sfe`（下载 luci-app-turboacc + nft-fullcone，替换 firewall4/libnftnl/nftables 并只打 952 补丁）；删除任何 `shortcut-fe` 目录，并把 `sfe_flow` 默认置 0。
-- **预设清零**：mwan3、smartdns、adguardhome、easytier、ddnsto、wechatpush、bandix、oaf 等插件自带的 `files/etc/config/*` 默认配置全部删除，开机即为未配置状态。
-- **严格编译**：配置阶段逐项校验必需包是否进入 `.config`；编译阶段任意包报错即终止，不用 `-k`，不做「跳过失败包继续」；失败后单线程复现一次以精确定位。
-- **产物校验**：镜像存在性 → gzip/squashfs 格式 → 分区容量 ≥ 2G → 内核版本 6.12，任一不达标即终止；未生成 `generic-squashfs-combined.img.gz` 一律判定编译失败。
+**依赖冲突策略**：保留官方内核，仅移除与 Feeds 重名的第三方副本，除文档指定的 `kmod-oaf` 外禁止引入外部 kmod。
 
-## 六、增删插件
+**中文语言包**：[scripts/05-configure.sh](scripts/05-configure.sh) 会扫描所有启用的 `luci-app-*` / `luci-theme-*`，发现 `po/zh_Hans` 或 `po/zh-cn` 时自动追加 `CONFIG_PACKAGE_luci-i18n-<名称>-zh-cn=y`；内置中文或没有独立语言包的插件自动跳过。
 
-编辑 `config/X86_64.config`：新增一行 `CONFIG_PACKAGE_<包名>=y` 即可；删除对应行即不打包。
-若插件不在 Feeds 中，需在 `scripts/03-fetch-plugins.sh` 的 `PKGS` 数组里补充候选源（格式：`包名|small:路径|pkgs:路径`）。
-中文语言包以 `CONFIG_PACKAGE_luci-i18n-<插件名>-zh-cn=y` 形式配套，内置中文的插件无需添加。
+## 六、Feeds 与第三方插件源规范
 
-## 七、注意事项
+### 官方 Feeds
 
-- 首次编译约 1.5–3 小时，已开启 DL 缓存，二次编译显著加快；工作流超时上限设为 360 分钟。
-- `include/kernel-6.12` 若被上游移除，脚本会直接终止并提示更换源码提交——这是内核切换的硬性前提。
-- OpenAppFilter 的 `kmod-oaf` 与内核版本强相关，如遇编译报错，优先确认上游是否已适配 6.12。
-- Turbo ACC 会替换防火墙相关组件（firewall4/libnftnl/nftables），属于其功能依赖，非外部内核模块。
-- 无密码固件仅供内网自用，首次登录后请立即设置密码。
+[scripts/01-init-env.sh](scripts/01-init-env.sh) 固定写入大雕官方软件源：
+
+```
+src-git packages https://github.com/coolsnowwolf/packages.git;master
+src-git luci     https://github.com/coolsnowwolf/luci.git;openwrt-25.12
+src-git routing  https://github.com/coolsnowwolf/routing.git;master
+```
+
+> 说明：上游 `coolsnowwolf/routing` 当前仅有 `main` 分支、已无 `master`。脚本会优先检测 `master`，不存在时自动回退到实际存在的 `main` 并打印提示，避免 Feeds 更新中断。
+
+### 第三方源优先级
+
+1. 先批量执行官方 Feeds，扫描 `.feeds-available.list` 找出缺失项；
+2. 只对缺失项启用第三方源：`kenzok8/small-package`（`main`，优先级更高）→ `kenzok8/openwrt-packages`（`master`）；
+3. 仍未找到时回退到独立维护仓库：`destan19/OpenAppFilter`、`timsaya/luci-app-bandix`、`timsaya/openwrt-bandix`。
+
+### 拉取与校验策略
+
+- **组合克隆**：`--depth=1` 裁剪提交历史 + `--filter=blob:none` 部分克隆 + `sparse-checkout` 按需检出指定目录；
+- **批量预拉 + 后置差分补漏**：先批量稀疏预拉所需目录，落地失败时仅追加检出缺失目录，不整仓下载；
+- **前置强制校验**：仓库连通性、分支存在、目录完整（必须有 `Makefile`）、依赖可用（内核模块定义、`luci.mk`、`rust-values.mk`），异常直接终止并输出修复建议；
+- 实际路径适配：`small-package` 中 Turbo ACC 位于 `other/lean/luci-app-turboacc`，脚本优先使用该实际路径，并保留文档中的 `others/lean/luci-app-turboacc` 作为兜底。
+
+## 七、关键实现说明
+
+- **严格编译**：[scripts/06-build.sh](scripts/06-build.sh) 使用不带 `-k` 的严格模式，任意包报错立即终止，不做“跳过失败包继续”，不重试判定成功，杜绝假成功与缺插件。
+- **DL 缓存**：工作流通过 `actions/cache` 缓存 `lede/dl`，加速重复编译。
+- **默认设置独立脚本**：密码、IP、主机名、时区、主题等全部在 [scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh)，不耦合进工作流 YAML。
+- **Turbo ACC 精简**：[scripts/04-turboacc.sh](scripts/04-turboacc.sh) 重写配置与启动脚本，删除 LuCI 页面 SFE 选项，并核查包内无 SFE/Shortcut-FE 残留。
+- **产物校验**：[scripts/07-verify.sh](scripts/07-verify.sh) 依次校验目标镜像存在、gzip 完整性、squashfs 标识、MBR/GPT 分区容量 ≥ 2G、rootfs 镜像实际容量 ≥ 2G、全部 kmod 版本与官方内核一致、关键内核模块包齐全；任一不达标直接终止。
+- **配置增删插件**：编辑 [config/X86_64.config](config/X86_64.config)，新增 `CONFIG_PACKAGE_<包名>=y` 即启用，删除对应行即不打包；若新增插件不在 Feeds 中，需要在 [scripts/02-fetch-plugins.sh](scripts/02-fetch-plugins.sh) 的 `ENTRIES` 数组中补充候选源。
+
+## 八、注意事项
+
+- 首次完整编译（含 AdGuardHome / SmartDNS / EasyTier 等）耗时较长；已开启 DL 缓存，二次编译显著加快；工作流超时上限 360 分钟。
+- 默认密码 `12345678` 与后台 IP `192.168.2.1` 为公开默认值，公网使用请首次登录后立即修改密码。
+- `kmod-oaf` 随 OpenAppFilter 源码针对当前官方内核编译，若上游尚未适配最新内核，严格编译会直接失败并输出定位日志，不会产出缺插件的固件。
+- 仅编译并上传 squashfs 格式 `img.gz`，ext4/iso/qcow2/vmdk/vdi/vhdx 均已关闭。

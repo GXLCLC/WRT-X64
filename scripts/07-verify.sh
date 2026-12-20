@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# 步骤七：编译产物校验（文件 / 格式 / 分区容量 / 内核版本）
-#         通过后生成 Release 说明并整理上传目录
-# 任何一项不达标 -> 直接终止，判定编译失败
+# 步骤七：编译产物校验（存在性 / gzip / squashfs / 分区容量 / 内核模块匹配）
+#         通过后整理上传目录（仅 img.gz，文件名前加时间）并生成 Release 说明
+# 任何一项不达标 → 直接终止，判定编译失败
 # ==============================================================================
 source "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 enter_source
@@ -10,66 +10,172 @@ enter_source
 BIN_DIR="bin/targets/x86/64"
 STAMP="$(date '+%Y%m%d-%H%M%S')"
 UPLOAD="upload"
-rm -rf "$UPLOAD"; mkdir -p "$UPLOAD"
+MIN_BYTES=$((2048 * 1024 * 1024))   # 根分区要求 2G = 2048 MiB
 
-step "校验 1：目标镜像是否存在（x86/64 generic squashfs-combined）"
-mapfile -t IMGS < <(find "$BIN_DIR" -maxdepth 1 -type f -name "*generic-squashfs-combined*.img.gz" 2>/dev/null | sort)
-[[ "${#IMGS[@]}" -gt 0 ]] || die "未生成目标镜像：${BIN_DIR}/*generic-squashfs-combined*.img.gz
-  定位信息：$(ls -1 "$BIN_DIR" 2>/dev/null | tr '\n' ' ')
-  修复建议：检查 .config 中 CONFIG_GRUB_IMAGES / CONFIG_TARGET_ROOTFS_SQUASHFS / CONFIG_TARGET_IMAGES_GZIP 是否为 y"
-IMG_GZ="${IMGS[0]}"
-log "目标镜像：${IMG_GZ}（$(du -h "$IMG_GZ" | cut -f1)）"
+rm -rf "${UPLOAD}"
+mkdir -p "${UPLOAD}"
 
-step "校验 2：镜像格式（gzip + squashfs）"
-file "$IMG_GZ" | grep -qi "gzip" || die "镜像不是 gzip 压缩包：$(file "$IMG_GZ")"
-WORK_IMG="/tmp/verify-$$.img"
-gunzip -c "$IMG_GZ" > "$WORK_IMG"
-IMG_INFO="$(file -b "$WORK_IMG")"
-log "解压后镜像类型：${IMG_INFO}"
-echo "$IMG_INFO" | grep -qiE "MBR|boot sector|GPT|partition" \
-    || die "镜像分区表异常（既非 MBR 也非 GPT）：${IMG_INFO}"
+# ---------------------- 1. 目标镜像存在性与格式校验 ---------------------------
+step "校验 1：目标镜像是否存在（x86/64 Generic · squashfs-combined）"
+IMGS=()
+while IFS= read -r f; do
+    [[ -n "${f}" ]] && IMGS+=("${f}")
+done < <(find "${BIN_DIR}" -maxdepth 1 -type f -name '*generic-squashfs-combined*.img.gz' 2>/dev/null | sort)
 
-step "校验 3：squashfs 文件系统特征"
-grep -qa "hsquashfs" "$WORK_IMG" || die "镜像内未检测到 squashfs 文件系统标识（hsquashfs）"
-log "已检测到 squashfs 文件系统标识"
-
-step "校验 4：分区容量（要求 >= 2G，即 2048 MiB）"
-ROOTFS_IMG="$(find "$BIN_DIR" -maxdepth 1 -type f -name "*squashfs-rootfs.img" | head -1)"
-if [[ -n "$ROOTFS_IMG" ]]; then
-    RSIZE=$(stat -c%s "$ROOTFS_IMG")
-    RMIN=$((2000 * 1024 * 1024))
-    log "根文件系统镜像：${ROOTFS_IMG}  大小=$((RSIZE / 1024 / 1024)) MiB"
-    [[ "$RSIZE" -ge "$RMIN" ]] || die "根分区容量不达标：${RSIZE} 字节 < 2G（检查 CONFIG_TARGET_ROOTFS_PARTSIZE=2048 是否生效）"
+if [[ "${#IMGS[@]}" -eq 0 ]]; then
+    die "未生成目标镜像：${BIN_DIR}/*generic-squashfs-combined*.img.gz
+  定位信息：当前产物 = $(ls -1 "${BIN_DIR}" 2>/dev/null | tr '\n' ' ')
+  修复建议：检查 .config 中 CONFIG_TARGET_ROOTFS_SQUASHFS / CONFIG_TARGET_IMAGES_GZIP / CONFIG_GRUB_IMAGES 是否为 y。"
 fi
-MAXPART=$(fdisk -l "$WORK_IMG" 2>/dev/null | awk '/img[0-9]/ {v=$(NF-2); if (v ~ /G$/) {sub("G","",v); s=v*1024} else if (v ~ /M$/) {sub("M","",v); s=v} else {s=0}; if (s>m) m=s} END {print int(m)}')
-log "分区表中最大分区：${MAXPART} MiB"
-[[ "${MAXPART:-0}" -ge 2000 ]] || die "分区容量不达标：最大分区仅 ${MAXPART} MiB，不足 2G"
-rm -f "$WORK_IMG"
 
-step "校验 5：内核版本必须为 6.12"
-KVER="$(ls "$BIN_DIR"/packages/ 2>/dev/null | grep -oE '6\.[0-9]+\.[0-9]+' | sort -u | head -1)"
-if [[ -z "$KVER" ]]; then
-    KVER="$(find build_dir -maxdepth 4 -type d -name "linux-6.*" 2>/dev/null | grep -oE '6\.[0-9]+\.[0-9]+' | sort -u | head -1)"
+# 解析压缩镜像首个分区表（支持 MBR 与 GPT），输出最大分区字节数
+max_partition_bytes() {
+    python3 - "$1" <<'PY'
+import gzip, struct, sys
+
+path = sys.argv[1]
+try:
+    with gzip.open(path, "rb") as f:
+        head = f.read(2 * 1024 * 1024)
+except Exception as exc:
+    print("GZIP_READ_ERROR:%s" % exc, file=sys.stderr)
+    sys.exit(1)
+
+parts = []
+if len(head) >= 512 and head[510:512] == b"\x55\xaa":
+    for i in range(4):
+        off = 446 + i * 16
+        e = head[off:off + 16]
+        if len(e) < 16:
+            continue
+        ptype = e[4]
+        start = struct.unpack("<I", e[8:12])[0]
+        size = struct.unpack("<I", e[12:16])[0]
+        if ptype == 0 or size == 0:
+            continue
+        parts.append((ptype, start * 512, size * 512))
+
+# 保护性 MBR（0xEE）表示 GPT，继续解析 GPT 分区表
+if parts and parts[0][0] == 0xEE and len(head) >= 1024:
+    ents_lba = struct.unpack("<Q", head[512 + 72:512 + 80])[0]
+    num = struct.unpack("<I", head[512 + 80:512 + 84])[0]
+    esz = struct.unpack("<I", head[512 + 84:512 + 88])[0]
+    goff = ents_lba * 512
+    gparts = []
+    for i in range(min(num, 256)):
+        eo = goff + i * esz
+        if esz == 0 or eo + esz > len(head):
+            break
+        if head[eo:eo + 16] == b"\x00" * 16:
+            continue
+        first = struct.unpack("<Q", head[eo + 32:eo + 40])[0]
+        last = struct.unpack("<Q", head[eo + 40:eo + 48])[0]
+        if last < first:
+            continue
+        gparts.append((first * 512, (last - first + 1) * 512))
+    if gparts:
+        parts = [(0, a, b) for a, b in gparts]
+
+if not parts:
+    sys.exit(2)
+
+print(max(p[2] for p in parts))
+PY
+}
+
+UPLOAD_FILES=()
+for IMG_GZ in "${IMGS[@]}"; do
+    IMG_BASE="$(basename "${IMG_GZ}")"
+    log "发现目标镜像：${IMG_GZ}（$(du -h "${IMG_GZ}" | cut -f1)）"
+
+    step "校验 2：镜像格式（gzip 完整性 + squashfs 标识） ${IMG_BASE}"
+    file "${IMG_GZ}" | grep -qi "gzip" || die "镜像不是 gzip 压缩包：$(file "${IMG_GZ}")"
+    gzip -t "${IMG_GZ}" || die "gzip 完整性校验失败：${IMG_GZ}"
+
+    # grep -q 会提前结束管道，关闭 pipefail 避免 gunzip 收到 SIGPIPE 被误判
+    if ! (set +o pipefail; gunzip -c "${IMG_GZ}" | grep -qa "hsquashfs"); then
+        die "镜像内未检测到 squashfs 文件系统标识（hsquashfs）：${IMG_GZ}"
+    fi
+    log "gzip 与 squashfs 标识校验通过"
+
+    step "校验 3：分区容量（要求根分区 >= 2G） ${IMG_BASE}"
+    MAXPART="$(max_partition_bytes "${IMG_GZ}")" \
+        || die "无法解析镜像分区表：${IMG_GZ}（非 MBR/GPT 分区镜像）"
+    log "镜像最大分区容量：$((MAXPART / 1024 / 1024)) MiB（要求 >= 2048 MiB）"
+    [[ "${MAXPART}" -ge "${MIN_BYTES}" ]] \
+        || die "分区容量不达标：最大分区 $((MAXPART / 1024 / 1024)) MiB < 2048 MiB（检查 CONFIG_TARGET_ROOTFS_PARTSIZE=2048 是否生效）"
+
+    OUT_NAME="${STAMP}-${IMG_BASE}"
+    cp "${IMG_GZ}" "${UPLOAD}/${OUT_NAME}"
+    UPLOAD_FILES+=("${OUT_NAME}")
+    log "已整理上传文件：upload/${OUT_NAME}"
+done
+
+# 补充校验 rootfs 镜像实际大小（若存在）
+step "校验 4：squashfs rootfs 镜像实际容量 >= 2G"
+ROOTFS_GZ="$(find "${BIN_DIR}" -maxdepth 1 -type f -name '*squashfs-rootfs.img.gz' 2>/dev/null | head -n 1)"
+ROOTFS_IMG="$(find "${BIN_DIR}" -maxdepth 1 -type f -name '*squashfs-rootfs.img' 2>/dev/null | head -n 1)"
+RSIZE=0
+if [[ -n "${ROOTFS_GZ}" ]]; then
+    RSIZE="$(gzip -l "${ROOTFS_GZ}" | awk 'NR==2{print $2}')"
+    log "rootfs 压缩镜像：${ROOTFS_GZ}，解压后大小 $((RSIZE / 1024 / 1024)) MiB"
+elif [[ -n "${ROOTFS_IMG}" ]]; then
+    RSIZE="$(stat -c%s "${ROOTFS_IMG}")"
+    log "rootfs 镜像：${ROOTFS_IMG}，大小 $((RSIZE / 1024 / 1024)) MiB"
+else
+    die "未找到 squashfs rootfs 镜像（*squashfs-rootfs.img / *.img.gz），无法校验根分区容量"
 fi
-[[ -n "$KVER" ]] || die "无法解析内核版本（packages 目录与 build_dir 均未找到内核痕迹）"
-log "固件内核版本：${KVER}"
-[[ "$KVER" == 6.12.* ]] || die "内核版本校验失败：${KVER} 不是 6.12 内核（检查 scripts/02-kernel-6.12.sh 是否被覆盖执行）"
+[[ "${RSIZE}" -ge "${MIN_BYTES}" ]] \
+    || die "rootfs 镜像容量不达标：$((RSIZE / 1024 / 1024)) MiB < 2048 MiB（CONFIG_TARGET_ROOTFS_PARTSIZE 未生效）"
 
-step "整理上传产物（仅保留 img.gz，多余产物全部过滤）"
-OUT_NAME="${STAMP}-$(basename "$IMG_GZ")"
-cp "$IMG_GZ" "${UPLOAD}/${OUT_NAME}"
-echo "$OUT_NAME" > .upload-name
-ls -lh "$UPLOAD"
+# ---------------------- 2. 内核模块与内核版本严格匹配 --------------------------
+step "校验 5：内核模块版本与官方内核严格匹配"
+EXPECT_KERNEL="$(cat .kernel-version 2>/dev/null || true)"
+[[ -n "${EXPECT_KERNEL}" ]] || die "缺少 .kernel-version，无法校验内核版本（配置阶段未正确记录）"
 
-step "生成 Release 说明"
-MANIFEST="$(find "$BIN_DIR" -maxdepth 1 -name "*generic.manifest" | head -1)"
+KMOD_FILES=()
+while IFS= read -r f; do
+    [[ -n "${f}" ]] && KMOD_FILES+=("${f}")
+done < <(find "${BIN_DIR}/packages" -maxdepth 1 -type f \( -name 'kmod-*.ipk' -o -name 'kmod-*.apk' \) 2>/dev/null | sort)
+[[ "${#KMOD_FILES[@]}" -gt 0 ]] \
+    || die "未找到任何 kmod-*.ipk / kmod-*.apk 内核模块包（${BIN_DIR}/packages），固件内核模块缺失"
+
+KVER_LIST=""
+for f in "${KMOD_FILES[@]}"; do
+    v="$(basename "${f}" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+    [[ -n "${v}" ]] && KVER_LIST="${KVER_LIST}${v}"$'\n'
+done
+KVER_UNIQ="$(printf '%s' "${KVER_LIST}" | sort -u | sed '/^$/d')"
+KVER_COUNT="$(printf '%s\n' "${KVER_UNIQ}" | sed '/^$/d' | wc -l)"
+[[ "${KVER_COUNT}" -eq 1 ]] \
+    || die "内核模块版本不唯一，存在模块冲突：$(printf '%s' "${KVER_UNIQ}" | tr '\n' ' ')（期望 ${EXPECT_KERNEL}）"
+[[ "${KVER_UNIQ}" == "${EXPECT_KERNEL}" ]] \
+    || die "内核模块版本与本机编译内核不匹配：kmod=${KVER_UNIQ}，期望=${EXPECT_KERNEL}
+  修复建议：确认未引入与官方内核冲突的外部 kmod，并重新完整编译。"
+log "全部 kmod 包内核版本一致：${KVER_UNIQ}"
+
+for k in kmod-oaf kmod-tcp-bbr kmod-igb kmod-r8169 kmod-usb-storage kmod-usb-net-rtl8152; do
+    found="$(find "${BIN_DIR}/packages" -maxdepth 1 -type f \
+        \( -name "${k}_*.ipk" -o -name "${k}-*.ipk" -o -name "${k}_*.apk" -o -name "${k}-*.apk" \) \
+        -print -quit 2>/dev/null)"
+    [[ -n "${found}" ]] \
+        || die "缺少必需内核模块包：${k}（检查 config/X86_64.config 对应配置是否生效）"
+done
+log "关键内核模块齐全：kmod-oaf / kmod-tcp-bbr / kmod-igb / kmod-r8169 / kmod-usb-storage / kmod-usb-net-rtl8152"
+
+# ---------------------- 3. 生成 Release 说明 -----------------------------------
+step "校验 6：生成 Release 说明（内核版本 / 固件版本 / 纯净插件清单）"
+MANIFEST="$(find "${BIN_DIR}" -maxdepth 1 -type f -name '*.manifest' 2>/dev/null | head -n 1)"
+[[ -n "${MANIFEST}" ]] || die "未找到固件 manifest 文件：${BIN_DIR}/*.manifest"
+MANIFEST_PKGS="$(awk '{print $1}' "${MANIFEST}" | sort -u)"
+
+FW_RELEASE_FILE="$(find build_dir -maxdepth 5 -type f -path '*/root-x86/etc/openwrt_release' 2>/dev/null | head -n 1)"
 FIRMWARE_VER="unknown"
-if [[ -f "$MANIFEST" ]]; then
-    DIST="$(find build_dir -maxdepth 3 -type f -path "*root-x86/etc/openwrt_release" | head -1)"
-    [[ -f "$DIST" ]] && FIRMWARE_VER="$(grep -m1 'DISTRIB_DESCRIPTION' "$DIST" | cut -d= -f2 | tr -d "'\"")"
+if [[ -n "${FW_RELEASE_FILE}" ]]; then
+    FIRMWARE_VER="$(grep -m1 '^DISTRIB_DESCRIPTION=' "${FW_RELEASE_FILE}" | cut -d= -f2- | tr -d "'\"" || true)"
+    [[ -n "${FIRMWARE_VER}" ]] || FIRMWARE_VER="unknown"
 fi
-COMMIT="$(git -C "$OPENWRT_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-SHA256="$(sha256sum "${UPLOAD}/${OUT_NAME}" | awk '{print $1}')"
+COMMIT="$(git -C "${OPENWRT_ROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
 {
     echo "## LEDE X86_64 自动编译固件"
@@ -79,37 +185,43 @@ SHA256="$(sha256sum "${UPLOAD}/${OUT_NAME}" | awk '{print $1}')"
     echo "| 编译时间 | $(date '+%Y-%m-%d %H:%M:%S %Z') |"
     echo "| 源码分支 | coolsnowwolf/lede @ master |"
     echo "| 源码提交 | ${COMMIT} |"
-    echo "| 内核版本 | **${KVER}** |"
+    echo "| 内核版本 | **${KVER_UNIQ}**（官方内核，未强制切换） |"
     echo "| 固件版本 | ${FIRMWARE_VER} |"
-    echo "| 目标平台 | x86/64 Generic（squashfs-combined） |"
-    echo "| Overlay/根分区 | 2048 MiB（2G） |"
+    echo "| 目标平台 | x86/64 Generic（squashfs-combined img.gz） |"
+    echo "| 根分区/Overlay | 2048 MiB（2G） |"
     echo "| 默认后台 IP | 192.168.2.1 |"
-    echo "| 默认密码 | 空（首次登录无需密码，请尽快自行设置） |"
+    echo "| 默认密码 | **12345678** |"
     echo "| 默认主题 | Argon |"
-    echo "| 时区 | Asia/Shanghai (CST-8) |"
-    echo "| SHA256 | \`${SHA256}\` |"
+    echo "| 时区 | Asia/Shanghai（CST-8） |"
     echo
-    echo "### 集成插件清单（已过滤 kmod 内核模块）"
-    if [[ -f "$MANIFEST" ]]; then
-        echo
-        echo "**LuCI 面板 / 主题**"
-        echo
-        awk '{print $1}' "$MANIFEST" | grep -E '^(luci-app-|luci-theme-)' | sort | sed 's/^/- /'
-        echo
-        echo "**核心程序 / 服务**"
-        echo
-        awk '{print $1}' "$MANIFEST" \
-            | grep -vE '^(kmod-|kernel|libc|lib|luci-app-|luci-theme-|luci-i18n-|base-files|busybox|ca-|dnsmasq|dropbear|firewall|fstools|fwtool|getrandom|hostapd|ip6tables|iptables|iwinfo|jansson|jsonfilter|kmod|lib|logd|mkf2fs|mtd|netifd|odhcp|opkg|partx-utils|ppp|procd|rpcd|swconfig|ubi|uboot|ubox|ubus|uci|uclient|uhttpd|urandom-seed|urngd|usign|wireguard|wpad|zlib)' \
-            | sort | sed 's/^/- /'
-    else
-        echo "- 未找到 manifest 文件"
-    fi
+    echo "### 固件文件"
+    echo
+    for f in "${UPLOAD_FILES[@]}"; do
+        echo "- \`${f}\`（$(du -h "${UPLOAD}/${f}" | cut -f1)，SHA256：\`$(sha256sum "${UPLOAD}/${f}" | awk '{print $1}')\`）"
+    done
+    echo
+    echo "### 纯净插件清单（已过滤 kmod 内核模块）"
+    echo
+    echo "**LuCI 面板 / 主题**"
+    echo
+    while IFS= read -r p; do
+        [[ -n "${p}" ]] && echo "- ${p}"
+    done < <(grep -E '^(luci-app-|luci-theme-)' <<< "${MANIFEST_PKGS}" | grep -v '^luci-i18n-' | sort)
+    echo
+    echo "**核心程序 / 服务**"
+    echo
+    for svc in smartdns ddnsto adguardhome appfilter mwan3 bandix easytier wol etherwake \
+               miniupnpd-nftables miniupnpd-iptables ttyd nlbwmon; do
+        if grep -Fqx "${svc}" <<< "${MANIFEST_PKGS}"; then
+            echo "- ${svc}"
+        fi
+    done
     echo
     echo "### 说明"
-    echo "- Turbo ACC 仅启用：软件流量分载、全锥形 NAT、BBR；Shortcut-FE（SFE）已移除。"
-    echo "- 插件预设配置已清空（如 mwan3 多接口模板），首次启动后需自行配置。"
-    echo "- 仅上传 squashfs 格式的 img.gz 镜像，其余产物已过滤。"
+    echo "- Turbo ACC 仅保留：流量分载、全锥形 NAT、BBR；已移除 SFE / Shortcut-FE。"
+    echo "- 仅上传 squashfs 格式的 combined img.gz（BIOS/UEFI），其余产物全部过滤。"
+    echo "- 公网使用请首次登录后立即修改默认密码。"
 } > release-notes.md
 
-log "Release 说明已生成：release-notes.md"
+log "Release 说明已生成：${OPENWRT_ROOT}/release-notes.md"
 step "全部校验通过"
