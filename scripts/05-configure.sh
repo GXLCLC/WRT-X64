@@ -125,7 +125,11 @@ if [[ "${#MISSING[@]}" -gt 0 ]]; then
     err "以下必需组件未能进入最终 .config（缺失依赖 / 路径错误 / 模块冲突）："
     for p in "${MISSING[@]}"; do
         loc="$(find_pkg_dir "${p}" 2>/dev/null || true)"
-        if [[ -n "${loc}" ]]; then
+        if [[ -z "${loc}" ]] && [[ "${p}" == kmod-* ]] \
+           && grep -rqE "^define KernelPackage/${p#kmod-}$" package/kernel/linux/modules 2>/dev/null; then
+            defined_in="$(grep -rlE "^define KernelPackage/${p#kmod-}$" package/kernel/linux/modules 2>/dev/null | head -n 1)"
+            err "  - ${p}：该内核模块定义存在于 ${defined_in}，但未被 defconfig 保留（多为 HIDDEN 符号、或当前架构已内置/不适用，请从 config/X86_64.config 移除该行）"
+        elif [[ -n "${loc}" ]]; then
             err "  - ${p}：源码目录存在（${loc}），多为依赖未满足、被冲突移除或选项名错误，请检查其 Makefile 的 DEPENDS"
         else
             err "  - ${p}：源码树中不存在该包目录，请检查 config/X86_64.config 或 scripts/02-fetch-plugins.sh"
