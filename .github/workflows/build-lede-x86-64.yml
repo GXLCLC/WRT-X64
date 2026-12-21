@@ -102,8 +102,8 @@ jobs:
       - name: 拉取第三方插件（多级源优先级 + 稀疏克隆 + 后置差分补漏）
         run: bash "$BUILDER_ROOT/scripts/02-fetch-plugins.sh"
 
-      # 9. 应用默认设置：IP / 密码 / 主机名 / 时区 / Argon 主题 / 中文
-      - name: 应用固件默认设置（192.168.2.1 / 12345678 / Asia/Shanghai / Argon）
+      # 9. 应用默认设置：IP / 空密码 / 主机名 / 时区 / Argon 主题 / 中文 / 精简默认配置
+      - name: 应用固件默认设置（192.168.2.1 / 空密码 / Asia/Shanghai / Argon）
         run: bash "$BUILDER_ROOT/scripts/03-apply-defaults.sh"
 
       # 10. 适配官方内核 6.15+/6.17+ 定时器 API，修正 open-app-filter 内核模块编译

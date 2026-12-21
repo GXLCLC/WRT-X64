@@ -61,6 +61,24 @@ ENTRIES=(
   "bandix|bandix|bandix-be:openwrt-bandix"
 )
 
+# 按新要求强制使用 kenzok8/第三方完整版本（即使官方 Feeds 收录同名包也覆盖）
+# - OAF：luci-app-oaf / kmod-oaf / appfilter 必须同一套 kenzok8 版本，否则 ubus "fwx" 接口缺失导致加载失败
+# - AdGuardHome：按新要求替换为 kenzok8 提供的版本
+FORCE_THIRD_PARTY=(
+  "luci-app-oaf"
+  "kmod-oaf"
+  "appfilter"
+  "luci-app-adguardhome"
+  "adguardhome"
+)
+
+# 强制覆盖后，需要从 package/feeds 移除的官方同名源包目录（避免重复/冲突定义）
+OVERRIDE_FEED_DIRS=(
+  "open-app-filter"
+  "adguardhome"
+  "luci-app-adguardhome"
+)
+
 declare -A REQ_PATHS=()   # 仓库key -> 待稀疏检出路径（空格分隔）
 
 add_path() {
@@ -96,14 +114,24 @@ pkg_install() {
 }
 
 # ------------------- 阶段 0：Feeds 成果比对，仅缺失项走第三方源 ---------------
-step "阶段 0：比对 Feeds 成果，仅对缺失项启用第三方源"
+step "阶段 0：比对 Feeds 成果，仅对缺失项启用第三方源（指定包强制使用 kenzok8 版本）"
 [[ -f .feeds-available.list ]] || die "缺少 .feeds-available.list，请先确认步骤一（Feeds 初始化）已成功执行"
 
 TODO=()
 for entry in "${ENTRIES[@]}"; do
     IFS='|' read -r -a parts <<< "${entry}"
     name="${parts[0]}"
-    if grep -qx "${name}" .feeds-available.list; then
+    is_forced=0
+    for fp in "${FORCE_THIRD_PARTY[@]}"; do
+        if [[ "${name}" == "${fp}" ]]; then
+            is_forced=1
+            break
+        fi
+    done
+    if [[ "${is_forced}" -eq 1 ]]; then
+        log "按新要求强制使用 kenzok8/第三方版本（覆盖官方 Feeds 同名包）：${name}"
+        TODO+=("${entry}")
+    elif grep -qx "${name}" .feeds-available.list; then
         log "Feeds 已提供，跳过第三方拉取：${name}"
     else
         TODO+=("${entry}")
@@ -219,6 +247,62 @@ for d in "${INSTALLED_DIRS[@]}"; do
   修复建议：检查 scripts/02-fetch-plugins.sh 中对应条目的候选源路径是否随上游结构调整。"
 done
 log "本次第三方落地目录数量：${#INSTALLED_DIRS[@]}"
+
+step "阶段 3b：移除被 kenzok8/第三方版本覆盖的官方 Feeds 同名包链接"
+for d in "${OVERRIDE_FEED_DIRS[@]}"; do
+    while IFS= read -r link; do
+        [[ -n "${link}" ]] || continue
+        warn "移除官方 Feeds 同名包：${link}（改用 package/custom 中 kenzok8/第三方版本）"
+        rm -rf "${link}"
+    done < <(find package/feeds -mindepth 2 -maxdepth 2 -name "${d}" 2>/dev/null)
+done
+
+step "阶段 3c：合并 OAF 前后端 rpcd ACL（修复 ubus fwx 权限被同名 ACL 覆盖）"
+python3 - <<'PY'
+import json, os
+
+# luci-app-oaf 与 open-app-filter 都会安装同名 /usr/share/rpcd/acl.d/luci-app-oaf.json，
+# 后安装者会覆盖前者，导致前端调用 ubus fwx/common 时权限缺失（用户列表/状态加载失败）。
+# 将两份 ACL 合并后同时写回源码，保证无论安装顺序如何都保留完整权限。
+acl = {
+    "luci-app-oaf": {
+        "description": "Grant UCI and ubus access for OAF LuCI",
+        "read": {
+            "uci": ["appfilter", "fwx"],
+            "ubus": {"fwx": ["common"]},
+        },
+        "write": {
+            "uci": ["appfilter", "fwx"],
+            "ubus": {"fwx": ["common"]},
+        },
+    },
+    "oaf": {
+        "description": "Grant access to OAF configuration",
+        "read": {
+            "uci": ["fwx", "appfilter"],
+            "ubus": {"fwx": ["common"]},
+        },
+        "write": {
+            "uci": ["fwx", "appfilter"],
+            "ubus": {"fwx": ["common"]},
+        },
+    },
+}
+
+targets = [
+    ("package/custom/luci-app-oaf", "package/custom/luci-app-oaf/root/usr/share/rpcd/acl.d/luci-app-oaf.json"),
+    ("package/custom/open-app-filter", "package/custom/open-app-filter/files/luci-app-oaf.json"),
+]
+for pkg_dir, path in targets:
+    if not os.path.isdir(pkg_dir):
+        continue
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(acl, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    print("merged OAF ACL:", path)
+PY
+log "OAF ACL 合并完成（同时包含 uci appfilter/fwx 与 ubus fwx/common 权限）"
 
 # ------------------- 阶段 4：依赖可用性前置校验 -------------------------------
 step "阶段 4：依赖可用性前置校验（内核模块定义 / luci.mk / rust 映射）"

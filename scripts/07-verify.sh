@@ -214,7 +214,7 @@ COMMIT="$(git -C "${OPENWRT_ROOT}" rev-parse --short HEAD 2>/dev/null || echo un
     echo "| 目标平台 | x86/64 Generic（squashfs-combined img.gz） |"
     echo "| 根分区/Overlay | 2048 MiB（2G） |"
     echo "| 默认后台 IP | 192.168.2.1 |"
-    echo "| 默认密码 | **12345678** |"
+    echo "| 默认密码 | 空（首次登录无需密码） |"
     echo "| 默认主题 | Argon |"
     echo "| 时区 | Asia/Shanghai（CST-8） |"
     echo
@@ -244,7 +244,8 @@ COMMIT="$(git -C "${OPENWRT_ROOT}" rev-parse --short HEAD 2>/dev/null || echo un
     echo "### 说明"
     echo "- Turbo ACC 仅保留：流量分载、全锥形 NAT、BBR；已移除 SFE / Shortcut-FE。"
     echo "- 仅上传 squashfs 格式的 combined img.gz（BIOS/UEFI），其余产物全部过滤。"
-    echo "- 公网使用请首次登录后立即修改默认密码。"
+    echo "- 已按要求移除 Design 主题、KMS 服务器、FTP 服务器、IP/MAC 绑定；MultiWAN 默认仅保留规则。"
+    echo "- 默认密码为空，公网使用请首次登录后立即设置密码。"
 } > release-notes.md
 
 log "Release 说明已生成：${OPENWRT_ROOT}/release-notes.md"

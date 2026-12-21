@@ -10,7 +10,7 @@
 | 架构 | x86/64 Generic，squashfs-combined `img.gz`（BIOS + UEFI） |
 | 内核 | **保留官方内核**（不强制切换版本），所有 kmod 与官方内核严格匹配 |
 | 后台 IP | `192.168.2.1` |
-| 默认密码 | `12345678`（SHA-512 加密写入 `/etc/shadow`） |
+| 默认密码 | 空（首次登录无需密码；已移除 LEDE 默认密码脚本） |
 | 主机名 | `OpenWrt` |
 | 时区 | `Asia/Shanghai`（`CST-8`） |
 | 默认主题 | Argon |
@@ -51,7 +51,7 @@
 
 ```bash
 LAN_IP="${LAN_IP:-192.168.2.1}"            # 默认后台 IP
-ROOT_PASSWORD="${ROOT_PASSWORD:-12345678}" # 默认 root 密码
+ROOT_PASSWORD="${ROOT_PASSWORD:-}"         # 默认 root 密码（留空 = 无密码）
 FW_HOSTNAME="${FW_HOSTNAME:-OpenWrt}"      # 默认主机名
 TZ_NAME="${TZ_NAME:-Asia/Shanghai}"        # 时区名称
 TZ_CODE="${TZ_CODE:-CST-8}"                # 时区代码
@@ -59,16 +59,21 @@ DEFAULT_THEME="${DEFAULT_THEME:-argon}"    # 默认 LuCI 主题
 DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 ```
 
-脚本会在拉取源码后直接替换源码中的 `config_generate`、`etc/shadow`、LuCI 默认配置，并写入首启 `uci-defaults` 兜底。
+脚本会在拉取源码后直接替换源码中的 `config_generate`、`etc/shadow`、LuCI 默认配置，并写入首启 `uci-defaults` 兜底；同时会：
+
+- 移除 LEDE `default-settings` 强制写入 root 密码的逻辑，确保空密码生效；
+- 从 `include/target.mk` 默认包清单与最终 `.config` 移除 Design 主题、KMS 服务器（vlmcsd）、FTP 服务器（vsftpd）、IP/MAC 绑定（arpbind）；
+- 精简 MultiWAN3 默认配置：删除 `interface` / `member` / `policy` 段，仅保留 `rule`（及 `globals`）；
+- 首启设置 `smartdns.@smartdns[0].auto_set_dnsmasq='0'`，SmartDNS 默认不勾选“自动代替 DNSMasq”。
 
 ## 五、预装插件（16 项，完整依赖）
 
-1. `luci-app-smartdns`（含核心 `smartdns`）
+1. `luci-app-smartdns`（含核心 `smartdns`；默认不自动代替 DNSMasq）
 2. `luci-app-ddnsto`（默认中文，含核心 `ddnsto`）
-3. `luci-app-adguardhome`（含核心 `adguardhome` + 完整依赖）
-4. `luci-app-oaf` 应用过滤（含 `kmod-oaf` 内核模块 + 核心服务 `appfilter`）
+3. `luci-app-adguardhome`（**使用 kenzok8 提供的版本**：面板 + 核心 `adguardhome` + 完整依赖）
+4. `luci-app-oaf` 应用过滤（**使用 kenzok8 同一套版本**：`luci-app-oaf` + `appfilter` 服务 + `kmod-oaf` 内核模块，修复用户列表/状态加载失败）
 5. `luci-app-turboacc`（**仅保留流量分载、全锥形 NAT、BBR，已移除 SFE/Shortcut-FE**）
-6. `luci-app-mwan3`（含核心 `mwan3`）
+6. `luci-app-mwan3`（含核心 `mwan3`；默认仅保留规则配置）
 7. `luci-app-argon-config`
 8. `luci-theme-argon`
 9. `luci-app-bandix`（流量监控，前后端 `luci-app-bandix` + `bandix`）
@@ -80,7 +85,9 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 15. `luci-app-wechatpush`
 16. `luci-app-nlbwmon`（带宽监控，含核心 `nlbwmon`）
 
-**依赖冲突策略**：保留官方内核，仅移除与 Feeds 重名的第三方副本，除文档指定的 `kmod-oaf` 外禁止引入外部 kmod。
+**依赖冲突策略**：保留官方内核，除文档指定的 `kmod-oaf` 外禁止引入其他外部 kmod。常规插件优先使用官方 Feeds，仅移除与 Feeds 重名的第三方副本；其中 **AdGuardHome 与 OAF（luci-app-oaf / appfilter / kmod-oaf）按新要求强制使用 kenzok8 完整版本**，会移除对应官方 Feeds 同名链接以避免版本混用。
+
+**已按要求移除的默认组件**：Design 主题、KMS 服务器（vlmcsd）、FTP 服务器（vsftpd）、IP/MAC 绑定（arpbind）。
 
 **中文语言包**：[scripts/05-configure.sh](scripts/05-configure.sh) 会扫描所有启用的 `luci-app-*` / `luci-theme-*`，发现 `po/zh_Hans` 或 `po/zh-cn` 时自动追加 `CONFIG_PACKAGE_luci-i18n-<名称>-zh-cn=y`；内置中文或没有独立语言包的插件自动跳过。
 
@@ -102,7 +109,8 @@ src-git routing  https://github.com/coolsnowwolf/routing.git;master
 
 1. 先批量执行官方 Feeds，扫描 `.feeds-available.list` 找出缺失项；
 2. 只对缺失项启用第三方源：`kenzok8/small-package`（`main`，优先级更高）→ `kenzok8/openwrt-packages`（`master`）；
-3. 仍未找到时回退到独立维护仓库：`destan19/OpenAppFilter`、`timsaya/luci-app-bandix`、`timsaya/openwrt-bandix`。
+3. 仍未找到时回退到独立维护仓库：`destan19/OpenAppFilter`、`timsaya/luci-app-bandix`、`timsaya/openwrt-bandix`；
+4. **强制覆盖**：`luci-app-adguardhome`、`adguardhome`、`luci-app-oaf`、`kmod-oaf`、`appfilter` 始终使用 `small-package` 中 kenzok8 版本，并移除 `package/feeds` 下冲突的官方同名包链接（`luci-app-adguardhome`、`adguardhome`、`open-app-filter`）。
 
 ### 拉取与校验策略
 
@@ -117,12 +125,15 @@ src-git routing  https://github.com/coolsnowwolf/routing.git;master
 - **DL 缓存**：工作流通过 `actions/cache` 缓存 `lede/dl`，加速重复编译。
 - **默认设置独立脚本**：密码、IP、主机名、时区、主题等全部在 [scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh)，不耦合进工作流 YAML。
 - **Turbo ACC 精简**：[scripts/04-turboacc.sh](scripts/04-turboacc.sh) 重写配置与启动脚本，删除 LuCI 页面 SFE 选项，并核查包内无 SFE/Shortcut-FE 残留。
+- **OAF 完整版本**：`luci-app-oaf` 调用 ubus `fwx` 接口，必须与 kenzok8 的 `appfilter` 服务（`oafd`）配套；脚本强制使用同一套版本并移除官方 Feeds 旧版 `open-app-filter`，避免“无法获取用户列表 / 状态不显示 / 加载失败”。
+- **AdGuardHome 版本替换**：按新要求强制使用 kenzok8 提供的 `luci-app-adguardhome`（含核心 `adguardhome`），并移除官方 Feeds 同名包链接。
+- **默认配置精简**：[scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh) 负责移除 Design 主题、KMS、FTP、IP/MAC 绑定默认包，精简 mwan3 默认配置，并设置 SmartDNS 默认不自动代替 DNSMasq。
 - **产物校验**：[scripts/07-verify.sh](scripts/07-verify.sh) 依次校验目标镜像存在、gzip 完整性、squashfs 标识、MBR/GPT 分区容量 ≥ 2G、rootfs 镜像实际容量 ≥ 2G、全部 kmod 版本与官方内核一致、关键内核模块包齐全；任一不达标直接终止。
 - **配置增删插件**：编辑 [config/X86_64.config](config/X86_64.config)，新增 `CONFIG_PACKAGE_<包名>=y` 即启用，删除对应行即不打包；若新增插件不在 Feeds 中，需要在 [scripts/02-fetch-plugins.sh](scripts/02-fetch-plugins.sh) 的 `ENTRIES` 数组中补充候选源。
 
 ## 八、注意事项
 
 - 首次完整编译（含 AdGuardHome / SmartDNS / EasyTier 等）耗时较长；已开启 DL 缓存，二次编译显著加快；工作流超时上限 360 分钟。
-- 默认密码 `12345678` 与后台 IP `192.168.2.1` 为公开默认值，公网使用请首次登录后立即修改密码。
-- `kmod-oaf` 随 OpenAppFilter 源码针对当前官方内核编译，若上游尚未适配最新内核，严格编译会直接失败并输出定位日志，不会产出缺插件的固件。
+- 默认密码为空、后台 IP `192.168.2.1`，公网使用请首次登录后立即设置密码。
+- `kmod-oaf` 与 `luci-app-oaf` / `appfilter` 使用 kenzok8 同一套源码，并自动适配内核 6.15+/6.17+ 定时器 API；若上游接口变更导致编译失败，严格编译会直接输出定位日志，不会产出缺插件的固件。
 - 仅编译并上传 squashfs 格式 `img.gz`，ext4/iso/qcow2/vmdk/vdi/vhdx 均已关闭。

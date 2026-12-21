@@ -33,7 +33,24 @@ done < <(grep -E '^CONFIG_PACKAGE_[a-z0-9][a-z0-9._+-]*=y[[:space:]]*$' "${CONFI
 log "配置文件中启用的软件包条目：${#EXPECTED_PKGS[@]} 个"
 
 # ---------------------- 2. 依赖冲突处理 ----------------------------------------
-step "冲突处理：移除与官方 Feeds 重名的第三方副本（保留官方版本）"
+step "冲突处理：按新要求保留 kenzok8 覆盖包，其余移除与官方 Feeds 重名的第三方副本"
+# 按新要求强制覆盖官方 Feeds 的包：AdGuardHome / OAF 使用 kenzok8 完整版本
+OVERRIDE_PKGS=(
+  luci-app-adguardhome adguardhome
+  luci-app-oaf oaf open-app-filter kmod-oaf appfilter
+)
+OVERRIDE_FEED_DIRS=(open-app-filter adguardhome luci-app-adguardhome)
+
+if [[ -d package/feeds ]]; then
+    for d in "${OVERRIDE_FEED_DIRS[@]}"; do
+        while IFS= read -r link; do
+            [[ -n "${link}" ]] || continue
+            warn "移除官方 Feeds 同名包：${link}（使用 package/custom 中 kenzok8 版本）"
+            rm -rf "${link}"
+        done < <(find package/feeds -mindepth 2 -maxdepth 2 -name "${d}" 2>/dev/null)
+    done
+fi
+
 FEED_NAMES=()
 if [[ -d package/feeds ]]; then
     while IFS= read -r n; do
@@ -46,6 +63,17 @@ if [[ -d package/custom ]]; then
         [[ -n "${mf}" ]] || continue
         pkg_dir="$(dirname "${mf}")"
         pkg_name="$(basename "${pkg_dir}")"
+        is_override=0
+        for op in "${OVERRIDE_PKGS[@]}"; do
+            if [[ "${pkg_name}" == "${op}" ]]; then
+                is_override=1
+                break
+            fi
+        done
+        if [[ "${is_override}" -eq 1 ]]; then
+            log "保留 kenzok8 覆盖包：${pkg_dir}"
+            continue
+        fi
         if [[ "${#FEED_NAMES[@]}" -gt 0 ]] && printf '%s\n' "${FEED_NAMES[@]}" | grep -Fqx "${pkg_name}"; then
             warn "发现重名冲突，移除第三方副本：${pkg_dir}（保留 Feeds 官方版本 ${pkg_name}）"
             rm -rf "${pkg_dir}"
@@ -152,6 +180,15 @@ PART="$(grep -m1 '^CONFIG_TARGET_ROOTFS_PARTSIZE=' .config | cut -d= -f2 || true
 if grep -Eq '^CONFIG_PACKAGE_(kmod-)?(shortcut-fe|fast-classifier)' .config; then
     die "最终配置中仍启用了 Shortcut-FE / fast-classifier，不符合仅保留 流量分载/全锥形 NAT/BBR 的要求"
 fi
+
+step "校验已按要求移除的组件（Design 主题 / KMS / FTP / IP-MAC 绑定）"
+for p in luci-theme-design luci-app-design-config luci-app-vlmcsd vlmcsd luci-app-vsftpd vsftpd luci-app-arpbind; do
+    if grep -Fqx "CONFIG_PACKAGE_${p}=y" .config; then
+        die "已要求移除的组件仍被启用：${p}
+  修复建议：确认 config/X86_64.config 中 CONFIG_PACKAGE_${p}=n 生效，并检查 include/target.mk 默认包清单是否仍包含该组件。"
+    fi
+done
+log "已确认 Design 主题 / KMS 服务器 / FTP 服务器 / IP-MAC 绑定 未进入最终配置"
 
 log "目标：x86/64 Generic · squashfs · 根分区 ${PART} MiB · 官方内核 ${KERNEL_FULL}"
 log "配置校验通过，进入编译阶段"
