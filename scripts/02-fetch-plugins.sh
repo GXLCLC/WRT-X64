@@ -317,6 +317,35 @@ if os.path.isfile(oaf_mk):
 PY
 log "OAF ACL 处理完成（合并完整权限写入 luci-app-oaf，appfilter 不再重复安装同名 ACL）"
 
+step "阶段 3d：加固 ddnsto 下载源（官方 fw0 偶发 404，增加备用镜像地址）"
+DDNSTO_MK="package/custom/ddnsto/Makefile"
+if [[ -f "${DDNSTO_MK}" ]]; then
+    python3 - "${DDNSTO_MK}" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+urls = (
+    "https://fw.koolcenter.com/binary/ddnsto/linux-binary/ "
+    "https://fw20.koolcenter.com/binary/ddnsto/linux-binary/ "
+    "https://fw.d4ctech.com/binary/ddnsto/linux-binary/ "
+    "https://fw0.koolcenter.com/binary/ddnsto/linux-binary/"
+)
+new_text, count = re.subn(
+    r"(?m)^(\s*PKG_SOURCE_URL\s*:?=\s*)https://fw0\.koolcenter\.com/binary/ddnsto/linux-binary/\s*$",
+    lambda m: m.group(1) + urls,
+    text,
+)
+if count and new_text != text:
+    open(path, "w", encoding="utf-8").write(new_text)
+    print("ddnsto mirror urls patched:", count)
+else:
+    print("ddnsto mirror urls already ok or pattern not found:", count)
+PY
+else
+    warn "未找到 ${DDNSTO_MK}，跳过 ddnsto 下载源加固"
+fi
+
 # ------------------- 阶段 4：依赖可用性前置校验 -------------------------------
 step "阶段 4：依赖可用性前置校验（内核模块定义 / luci.mk / rust 映射）"
 grep -qE 'KernelPackage/ipt-offload' package/kernel/linux/modules/netfilter.mk \
