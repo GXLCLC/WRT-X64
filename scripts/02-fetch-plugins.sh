@@ -262,8 +262,9 @@ python3 - <<'PY'
 import json, os
 
 # luci-app-oaf 与 open-app-filter 都会安装同名 /usr/share/rpcd/acl.d/luci-app-oaf.json，
-# 后安装者会覆盖前者，导致前端调用 ubus fwx/common 时权限缺失（用户列表/状态加载失败）。
-# 将两份 ACL 合并后同时写回源码，保证无论安装顺序如何都保留完整权限。
+# 一是后安装者覆盖前者导致 ubus fwx/common 权限缺失，二是 package/install 阶段会报
+# "trying to overwrite ... owned by appfilter" 冲突。
+# 处理：把完整 ACL 只写入 luci-app-oaf 包，并从 appfilter 包移除重复安装的 ACL 文件及安装行。
 acl = {
     "luci-app-oaf": {
         "description": "Grant UCI and ubus access for OAF LuCI",
@@ -289,20 +290,32 @@ acl = {
     },
 }
 
-targets = [
-    ("package/custom/luci-app-oaf", "package/custom/luci-app-oaf/root/usr/share/rpcd/acl.d/luci-app-oaf.json"),
-    ("package/custom/open-app-filter", "package/custom/open-app-filter/files/luci-app-oaf.json"),
-]
-for pkg_dir, path in targets:
-    if not os.path.isdir(pkg_dir):
-        continue
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+# 1) 完整合并 ACL 仅由 luci-app-oaf 包安装
+acl_path = "package/custom/luci-app-oaf/root/usr/share/rpcd/acl.d/luci-app-oaf.json"
+if os.path.isdir("package/custom/luci-app-oaf"):
+    os.makedirs(os.path.dirname(acl_path), exist_ok=True)
+    with open(acl_path, "w", encoding="utf-8") as f:
         json.dump(acl, f, ensure_ascii=False, indent=2)
         f.write("\n")
-    print("merged OAF ACL:", path)
+    print("merged OAF ACL:", acl_path)
+
+# 2) 移除 appfilter 包中重复安装的 ACL 文件及 Makefile 安装行，避免 package/install 覆盖冲突
+dup_acl = "package/custom/open-app-filter/files/luci-app-oaf.json"
+if os.path.exists(dup_acl):
+    os.remove(dup_acl)
+    print("removed duplicate ACL:", dup_acl)
+
+oaf_mk = "package/custom/open-app-filter/Makefile"
+if os.path.isfile(oaf_mk):
+    with open(oaf_mk, "r", encoding="utf-8") as f:
+        lines = f.readlines()
+    kept = [line for line in lines if "luci-app-oaf.json" not in line]
+    if len(kept) != len(lines):
+        with open(oaf_mk, "w", encoding="utf-8") as f:
+            f.writelines(kept)
+        print("removed duplicate ACL install rule from:", oaf_mk)
 PY
-log "OAF ACL 合并完成（同时包含 uci appfilter/fwx 与 ubus fwx/common 权限）"
+log "OAF ACL 处理完成（合并完整权限写入 luci-app-oaf，appfilter 不再重复安装同名 ACL）"
 
 # ------------------- 阶段 4：依赖可用性前置校验 -------------------------------
 step "阶段 4：依赖可用性前置校验（内核模块定义 / luci.mk / rust 映射）"
