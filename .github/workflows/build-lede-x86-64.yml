@@ -106,7 +106,11 @@ jobs:
       - name: 应用固件默认设置（192.168.2.1 / 12345678 / Asia/Shanghai / Argon）
         run: bash "$BUILDER_ROOT/scripts/03-apply-defaults.sh"
 
-      # 10. Turbo ACC 精简：仅保留流量分载、全锥形 NAT、BBR，移除 SFE/Shortcut-FE
+      # 10. 适配官方内核 6.15+/6.17+ 定时器 API，修正 open-app-filter 内核模块编译
+      - name: 适配 OAF 内核模块定时器 API（Linux 6.15+/6.17+）
+        run: bash "$BUILDER_ROOT/scripts/04-oaf-compat.sh"
+
+      # 10b. Turbo ACC 精简：仅保留流量分载、全锥形 NAT、BBR，移除 SFE/Shortcut-FE
       - name: 精简 Turbo ACC（移除 SFE / Shortcut-FE）
         run: bash "$BUILDER_ROOT/scripts/04-turboacc.sh"
 

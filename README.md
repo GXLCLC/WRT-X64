@@ -29,6 +29,7 @@
     ├── 01-init-env.sh                        # 大雕 Feeds 写入 → 批量更新 → 安装 → 扫描成果
     ├── 02-fetch-plugins.sh                   # 第三方插件：多级源优先级 + 批量预拉 + 后置差分补漏
     ├── 03-apply-defaults.sh                  # 独立默认设置脚本：IP/密码/主机名/时区/主题/中文
+    ├── 04-oaf-compat.sh                      # 适配内核 6.15+/6.17+ 定时器 API，修复 kmod-oaf 编译
     ├── 04-turboacc.sh                        # Turbo ACC 精简：仅保留流量分载/全锥形 NAT/BBR
     ├── 05-configure.sh                       # 生成 .config + 冲突处理 + 自动中文包 + 严格校验
     ├── 06-build.sh                           # 严格模式编译 + 生成精简 ERROR 定位日志
