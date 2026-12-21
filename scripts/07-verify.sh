@@ -28,7 +28,7 @@ if [[ "${#IMGS[@]}" -eq 0 ]]; then
   修复建议：检查 .config 中 CONFIG_TARGET_ROOTFS_SQUASHFS / CONFIG_TARGET_IMAGES_GZIP / CONFIG_GRUB_IMAGES 是否为 y。"
 fi
 
-# 解析压缩镜像首个分区表（支持 MBR 与 GPT），输出最大分区字节数
+# 解析压缩镜像首个分区表（支持 MBR 与 GPT），校验根分区 squashfs 魔数并输出最大分区字节数
 max_partition_bytes() {
     python3 - "$1" <<'PY'
 import gzip, struct, sys
@@ -77,9 +77,24 @@ if parts and parts[0][0] == 0xEE and len(head) >= 1024:
         parts = [(0, a, b) for a, b in gparts]
 
 if not parts:
+    print("NO_PARTITION_TABLE", file=sys.stderr)
     sys.exit(2)
 
-print(max(p[2] for p in parts))
+# 根分区（最大分区）起始位置必须为 squashfs 魔数 hsqs（0x73717368 小端）
+root_start, root_size = max(((p[1], p[2]) for p in parts), key=lambda x: x[1])
+try:
+    with gzip.open(path, "rb") as f:
+        if root_start:
+            f.seek(root_start)
+        magic = f.read(4)
+except Exception as exc:
+    print("GZIP_SEEK_ERROR:%s" % exc, file=sys.stderr)
+    sys.exit(1)
+if magic != b"hsqs":
+    print("SQUASHFS_MAGIC_MISMATCH:%r@rootfs_offset=%d" % (magic, root_start), file=sys.stderr)
+    sys.exit(3)
+
+print(root_size)
 PY
 }
 
@@ -88,19 +103,22 @@ for IMG_GZ in "${IMGS[@]}"; do
     IMG_BASE="$(basename "${IMG_GZ}")"
     log "发现目标镜像：${IMG_GZ}（$(du -h "${IMG_GZ}" | cut -f1)）"
 
-    step "校验 2：镜像格式（gzip 完整性 + squashfs 标识） ${IMG_BASE}"
+    step "校验 2：镜像格式（gzip 完整性） ${IMG_BASE}"
     file "${IMG_GZ}" | grep -qi "gzip" || die "镜像不是 gzip 压缩包：$(file "${IMG_GZ}")"
     gzip -t "${IMG_GZ}" || die "gzip 完整性校验失败：${IMG_GZ}"
+    log "gzip 完整性校验通过"
 
-    # grep -q 会提前结束管道，关闭 pipefail 避免 gunzip 收到 SIGPIPE 被误判
-    if ! (set +o pipefail; gunzip -c "${IMG_GZ}" | grep -qa "hsquashfs"); then
-        die "镜像内未检测到 squashfs 文件系统标识（hsquashfs）：${IMG_GZ}"
+    step "校验 3：分区表 / squashfs 魔数 / 分区容量（要求根分区 >= 2G） ${IMG_BASE}"
+    ERR_TMP="/tmp/verify-image-$$.err"
+    if ! MAXPART="$(max_partition_bytes "${IMG_GZ}" 2>"${ERR_TMP}")"; then
+        ERR_DETAIL="$(cat "${ERR_TMP}" 2>/dev/null || true)"
+        rm -f "${ERR_TMP}"
+        die "镜像格式校验失败：${IMG_GZ}
+  定位信息：${ERR_DETAIL:-无法解析分区表或 squashfs 魔数}
+  修复建议：确认产物为 MBR/GPT 分区镜像，且根分区起始为 squashfs 文件系统（魔数 hsqs）。"
     fi
-    log "gzip 与 squashfs 标识校验通过"
-
-    step "校验 3：分区容量（要求根分区 >= 2G） ${IMG_BASE}"
-    MAXPART="$(max_partition_bytes "${IMG_GZ}")" \
-        || die "无法解析镜像分区表：${IMG_GZ}（非 MBR/GPT 分区镜像）"
+    rm -f "${ERR_TMP}"
+    log "分区表与根分区 squashfs 魔数（hsqs）校验通过"
     log "镜像最大分区容量：$((MAXPART / 1024 / 1024)) MiB（要求 >= 2048 MiB）"
     [[ "${MAXPART}" -ge "${MIN_BYTES}" ]] \
         || die "分区容量不达标：最大分区 $((MAXPART / 1024 / 1024)) MiB < 2048 MiB（检查 CONFIG_TARGET_ROOTFS_PARTSIZE=2048 是否生效）"
@@ -117,11 +135,17 @@ ROOTFS_GZ="$(find "${BIN_DIR}" -maxdepth 1 -type f -name '*squashfs-rootfs.img.g
 ROOTFS_IMG="$(find "${BIN_DIR}" -maxdepth 1 -type f -name '*squashfs-rootfs.img' 2>/dev/null | head -n 1)"
 RSIZE=0
 if [[ -n "${ROOTFS_GZ}" ]]; then
+    ROOT_MAGIC="$(python3 -c 'import gzip,sys; print(gzip.open(sys.argv[1],"rb").read(4).decode("latin1"))' "${ROOTFS_GZ}")"
+    [[ "${ROOT_MAGIC}" == "hsqs" ]] \
+        || die "rootfs 压缩镜像不是 squashfs 格式（魔数异常：${ROOT_MAGIC}）：${ROOTFS_GZ}"
     RSIZE="$(gzip -l "${ROOTFS_GZ}" | awk 'NR==2{print $2}')"
-    log "rootfs 压缩镜像：${ROOTFS_GZ}，解压后大小 $((RSIZE / 1024 / 1024)) MiB"
+    log "rootfs 压缩镜像：${ROOTFS_GZ}，squashfs 魔数 hsqs，解压后大小 $((RSIZE / 1024 / 1024)) MiB"
 elif [[ -n "${ROOTFS_IMG}" ]]; then
+    ROOT_MAGIC="$(head -c 4 "${ROOTFS_IMG}")"
+    [[ "${ROOT_MAGIC}" == "hsqs" ]] \
+        || die "rootfs 镜像不是 squashfs 格式（魔数异常：${ROOT_MAGIC}）：${ROOTFS_IMG}"
     RSIZE="$(stat -c%s "${ROOTFS_IMG}")"
-    log "rootfs 镜像：${ROOTFS_IMG}，大小 $((RSIZE / 1024 / 1024)) MiB"
+    log "rootfs 镜像：${ROOTFS_IMG}，squashfs 魔数 hsqs，大小 $((RSIZE / 1024 / 1024)) MiB"
 else
     die "未找到 squashfs rootfs 镜像（*squashfs-rootfs.img / *.img.gz），无法校验根分区容量"
 fi
