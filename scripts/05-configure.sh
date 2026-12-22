@@ -181,14 +181,15 @@ if grep -Eq '^CONFIG_PACKAGE_(kmod-)?(shortcut-fe|fast-classifier)' .config; the
     die "最终配置中仍启用了 Shortcut-FE / fast-classifier，不符合仅保留 流量分载/全锥形 NAT/BBR 的要求"
 fi
 
-step "校验已按要求移除的组件（Design 主题 / KMS / FTP / IP-MAC 绑定）"
-for p in luci-theme-design luci-app-design-config luci-app-vlmcsd vlmcsd luci-app-vsftpd vsftpd luci-app-arpbind; do
-    if grep -Fqx "CONFIG_PACKAGE_${p}=y" .config; then
+step "校验已按要求移除的组件（Design 主题 / KMS / FTP / IP-MAC 绑定 / Bootstrap 主题 / DDNS）"
+for p in luci-theme-design luci-app-design-config luci-app-vlmcsd vlmcsd luci-app-vsftpd vsftpd luci-app-arpbind \
+         luci-theme-bootstrap luci-app-ddns ddns-scripts ddns-scripts-services ddns-scripts_aliyun ddns-scripts_dnspod; do
+    if grep -Eq "^CONFIG_PACKAGE_${p}=y$|^CONFIG_PACKAGE_${p}=m$" .config; then
         die "已要求移除的组件仍被启用：${p}
-  修复建议：确认 config/X86_64.config 中 CONFIG_PACKAGE_${p}=n 生效，并检查 include/target.mk 默认包清单是否仍包含该组件。"
+  修复建议：确认 config/X86_64.config 中 CONFIG_PACKAGE_${p}=n 生效，检查 include/target.mk 默认包清单是否仍包含该组件，并确认 feeds 集合（如 luci-light）的 Makefile 已删除对 +luci-theme-bootstrap 的依赖。"
     fi
 done
-log "已确认 Design 主题 / KMS 服务器 / FTP 服务器 / IP-MAC 绑定 未进入最终配置"
+log "已确认 Design 主题 / KMS / FTP / IP-MAC 绑定 / Bootstrap 主题 / DDNS 未进入最终配置"
 
 log "目标：x86/64 Generic · squashfs · 根分区 ${PART} MiB · 官方内核 ${KERNEL_FULL}"
 log "配置校验通过，进入编译阶段"

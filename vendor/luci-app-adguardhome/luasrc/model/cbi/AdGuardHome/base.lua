@@ -28,9 +28,15 @@ m.description = translate("Free and open source, powerful network-wide ads & tra
 -- ============================================================
 s = m:section(NamedSection, "AdGuardHome", "AdGuardHome", "基本设置")
 
-o = s:option(Flag, "enabled", translate("Enable"))
+-- 注意：自定义开关模板只输出普通隐藏域 cbid.*，没有标准 Flag 需要的
+-- cbi.cbe.* 存在标记；若使用 Flag，保存页面时 Flag.parse 会误判复选框未提交，
+-- 执行 self:remove(section) 删除 enabled 选项，导致保存重定向上游后服务被停用
+-- （显示未重定向、dnsmasq 未写入 127.0.0.1#端口、Web 端口无法访问）。
+o = s:option(Value, "enabled", translate("Enable"))
 o.default = "0"
 o.optional = false
+o.rmempty = false
+o.forcewrite = true
 o.template = "AdGuardHome/enable_switch"
 o.cfgvalue = function()
 	return service_running() and "1" or "0"
@@ -215,11 +221,10 @@ o.rmempty = true
 fs.writefile("/var/run/lucilogpos", "0")
 
 function m.on_commit(map)
+	-- 这里无需再手动重载服务：配置提交后 LuCI 会调用 uci apply，
+	-- AdGuardHome 的 service_triggers 已注册 procd_add_reload_trigger，
+	-- 会自动执行 /etc/init.d/AdGuardHome reload 并应用 redirect 设置。
 	fs.writefile("/var/run/lucilogpos", "0")
-	-- LuCI 在 on_commit 之后才真正提交并应用 UCI 配置；
-	-- 延迟重载服务，确保 redirect 等选项已写入 /etc/config/AdGuardHome，
-	-- 从而正确更新 dnsmasq 上游（127.0.0.1#端口）或 53 端口劫持规则。
-	io.popen("(sleep 2; /etc/init.d/AdGuardHome reload) >/dev/null 2>&1 &")
 end
 
 return m

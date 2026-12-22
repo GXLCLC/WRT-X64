@@ -141,16 +141,81 @@ else
 fi
 
 # ---------------------- 4. 移除官方默认包中不需要的组件 ------------------------
-step "从官方默认包清单移除 Design 主题 / KMS 服务器 / FTP 服务器 / IP-MAC 绑定"
+step "从官方默认包清单移除 Design 主题 / KMS / FTP / IP-MAC 绑定 / Bootstrap 主题 / DDNS"
 TARGET_MK="include/target.mk"
+REMOVE_PKGS=(
+    luci-theme-design luci-app-design-config
+    luci-app-vlmcsd
+    luci-app-vsftpd
+    luci-app-arpbind
+    luci-theme-bootstrap
+    luci-app-ddns ddns-scripts ddns-scripts-services
+    ddns-scripts_aliyun ddns-scripts_dnspod luci-i18n-ddns-zh-cn
+)
 if [[ -f "${TARGET_MK}" ]]; then
     # 先移除 DEFAULT_PACKAGES.router 中的默认勾选，避免 make defconfig 自动启用
-    for pkg in luci-theme-design luci-app-design-config luci-app-vlmcsd luci-app-vsftpd luci-app-arpbind; do
+    for pkg in "${REMOVE_PKGS[@]}"; do
         sed -i -E "s/(^|[[:space:]])${pkg}([[:space:]]|$)/\\1\\2/g" "${TARGET_MK}"
     done
-    log "已从 ${TARGET_MK} 的默认包清单移除：luci-theme-design / luci-app-design-config / luci-app-vlmcsd / luci-app-vsftpd / luci-app-arpbind"
+    log "已从 ${TARGET_MK} 的默认包清单移除：${REMOVE_PKGS[*]}"
 else
     warn "未找到 ${TARGET_MK}，将仅依赖 config/X86_64.config 中的 =n 配置禁用"
+fi
+
+# ---------------------- 4b. 移除 LuCI 集合对 Bootstrap 主题的强制依赖 ----------
+# luci-light 等集合包默认 DEPENDS +luci-theme-bootstrap，仅设 =n 会被依赖重新拉起，
+# 因此构建前删除所有 Makefile 中的 +luci-theme-bootstrap 依赖（保留主题包自身）。
+step "删除 Feeds/插件 Makefile 中对 +luci-theme-bootstrap 的依赖（保留 Argon 主题）"
+BOOTSTRAP_REFS=0
+for d in feeds package/custom; do
+    [[ -d "${d}" ]] || continue
+    n="$(grep -rlE '\+luci-theme-bootstrap([[:space:]]|$)' "${d}" --include=Makefile 2>/dev/null \
+        | grep -v '/luci-theme-bootstrap/Makefile$' | wc -l | tr -d ' ')"
+    BOOTSTRAP_REFS=$((BOOTSTRAP_REFS + n))
+done
+if [[ "${BOOTSTRAP_REFS:-0}" -gt 0 ]]; then
+    python3 - <<'PY'
+import os, re, subprocess
+
+dirs = [d for d in ("feeds", "package/custom") if os.path.isdir(d)]
+files = []
+for d in dirs:
+    files += subprocess.check_output(
+        ["grep", "-rlE", r"\+luci-theme-bootstrap([[:space:]]|$)", d, "--include=Makefile"],
+        text=True,
+    ).splitlines()
+pat = re.compile(r"(?<!\S)\+luci-theme-bootstrap(?!\S)")
+changed = []
+for path in files:
+    if path.endswith("/luci-theme-bootstrap/Makefile"):
+        continue
+    text = open(path, "r", encoding="utf-8").read()
+    new = pat.sub("", text)
+    # 清理因删除依赖后只剩续行符/空白的行，避免破坏 Makefile 续行结构
+    new = re.sub(r"(?m)^[ \t]*\\[ \t]*\n", "", new)
+    new = re.sub(r"(?m)^[ \t]+$", "", new)
+    if new != text:
+        open(path, "w", encoding="utf-8").write(new)
+        changed.append(path)
+print("bootstrap dependency patched files:", len(changed))
+for p in changed:
+    print("  -", p)
+PY
+    log "已删除 ${BOOTSTRAP_REFS} 个 Makefile 中的 +luci-theme-bootstrap 依赖"
+else
+    log "未发现对 +luci-theme-bootstrap 的依赖，无需处理"
+fi
+
+# 兜底校验：除主题包自身外不应再有引用
+LEFT=""
+for d in feeds package/custom; do
+    [[ -d "${d}" ]] || continue
+    found="$(grep -rlE '\+luci-theme-bootstrap([[:space:]]|$)' "${d}" --include=Makefile 2>/dev/null \
+        | grep -v '/luci-theme-bootstrap/Makefile$' || true)"
+    [[ -n "${found}" ]] && LEFT="${LEFT}"$'\n'"${found}"
+done
+if [[ -n "${LEFT}" ]]; then
+    warn "仍存在 luci-theme-bootstrap 依赖引用：${LEFT}"
 fi
 
 # ---------------------- 5. MultiWAN3 仅保留规则配置 ----------------------------

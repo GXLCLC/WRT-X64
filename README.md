@@ -63,7 +63,8 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 脚本会在拉取源码后直接替换源码中的 `config_generate`、`etc/shadow`、LuCI 默认配置，并写入首启 `uci-defaults` 兜底；同时会：
 
 - 移除 LEDE `default-settings` 强制写入 root 密码的逻辑，确保空密码生效；
-- 从 `include/target.mk` 默认包清单与最终 `.config` 移除 Design 主题、KMS 服务器（vlmcsd）、FTP 服务器（vsftpd）、IP/MAC 绑定（arpbind）；
+- 从 `include/target.mk` 默认包清单与最终 `.config` 移除 Design 主题、KMS 服务器（vlmcsd）、FTP 服务器（vsftpd）、IP/MAC 绑定（arpbind）、Bootstrap 主题（仅保留 Argon）与 DDNS（`luci-app-ddns` / `ddns-scripts*`）；
+- 删除 `feeds/luci` 集合包（如 `luci-light`）Makefile 中对 `+luci-theme-bootstrap` 的强制依赖，避免仅设 `=n` 后被依赖重新拉起；
 - 精简 MultiWAN3 默认配置：删除 `interface` / `member` / `policy` 段，仅保留 `rule`（及 `globals`）；
 - 首启设置 `smartdns.@smartdns[0].auto_set_dnsmasq='0'`，SmartDNS 默认不勾选“自动代替 DNSMasq”；
 - 修复 `luci-app-smartdns` 状态轮询把 `Promise.all` 数组当布尔值导致“未启用也显示运行中”的显示 Bug。
@@ -72,7 +73,7 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 
 1. `luci-app-smartdns`（含核心 `smartdns`；默认不自动代替 DNSMasq）
 2. `luci-app-ddnsto`（默认中文，含核心 `ddnsto`）
-3. `luci-app-adguardhome`（**内置 kenzok8 版本**：面板 + 核心 `adguardhome` 1.0.2 + 完整依赖；修复“作为 dnsmasq 上游”重定向保存后未立刻写入 `127.0.0.1#端口` 的问题）
+3. `luci-app-adguardhome`（**内置 kenzok8 版本**：面板 + 核心 `adguardhome` 1.0.2 + 完整依赖；修复保存基础设置时 `enabled` 选项被误删导致服务停用、重定向失效、无法写入 `127.0.0.1#端口` 及 3000 端口无法访问的问题）
 4. `luci-app-oaf` 应用过滤（**使用 kenzok8 同一套版本**：`luci-app-oaf` + `appfilter` 服务 + `kmod-oaf` 内核模块，修复用户列表/状态加载失败）
 5. `luci-app-turboacc`（**仅保留流量分载、全锥形 NAT、BBR，已移除 SFE/Shortcut-FE**）
 6. `luci-app-mwan3`（含核心 `mwan3`；默认仅保留规则配置）
@@ -89,7 +90,7 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 
 **依赖冲突策略**：保留官方内核，除文档指定的 `kmod-oaf` 外禁止引入其他外部 kmod。常规插件优先使用官方 Feeds，仅移除与 Feeds 重名的第三方副本；其中 **AdGuardHome 直接使用本仓库 `vendor/` 内置的 kenzok8 版本**（不再从上游拉取），**OAF（luci-app-oaf / appfilter / kmod-oaf）强制使用 kenzok8 完整版本**，并移除对应官方 Feeds 同名链接以避免版本混用。
 
-**已按要求移除的默认组件**：Design 主题、KMS 服务器（vlmcsd）、FTP 服务器（vsftpd）、IP/MAC 绑定（arpbind）。
+**已按要求移除的默认组件**：Design 主题、KMS 服务器（vlmcsd）、FTP 服务器（vsftpd）、IP/MAC 绑定（arpbind）、Bootstrap 主题、DDNS（`luci-app-ddns` / `ddns-scripts` / 服务商脚本及中文语言包）。
 
 **中文语言包**：[scripts/05-configure.sh](scripts/05-configure.sh) 会扫描所有启用的 `luci-app-*` / `luci-theme-*`，发现 `po/zh_Hans` 或 `po/zh-cn` 时自动追加 `CONFIG_PACKAGE_luci-i18n-<名称>-zh-cn=y`；内置中文或没有独立语言包的插件自动跳过。
 
@@ -128,9 +129,9 @@ src-git routing  https://github.com/coolsnowwolf/routing.git;master
 - **默认设置独立脚本**：密码、IP、主机名、时区、主题等全部在 [scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh)，不耦合进工作流 YAML。
 - **Turbo ACC 精简**：[scripts/04-turboacc.sh](scripts/04-turboacc.sh) 重写配置与启动脚本，删除 LuCI 页面 SFE 选项，并核查包内无 SFE/Shortcut-FE 残留。
 - **OAF 完整版本**：`luci-app-oaf` 调用 ubus `fwx` 接口，必须与 kenzok8 的 `appfilter` 服务（`oafd`）配套；脚本强制使用同一套版本并移除官方 Feeds 旧版 `open-app-filter`，避免“无法获取用户列表 / 状态不显示 / 加载失败”。
-- **AdGuardHome 内置版本**：`vendor/adguardhome`（核心固定 1.0.2）与 `vendor/luci-app-adguardhome`（kenzok8 面板）随仓库一起维护，避免上游升级引入 Go 版本或 ACL 冲突；已修复重定向配置提交后未及时重载服务的问题，切换“作为 dnsmasq 上游服务器”会自动写入 `127.0.0.1#端口` 并设置 `noresolv=1`。
+- **AdGuardHome 内置版本**：`vendor/adguardhome`（核心固定 1.0.2）与 `vendor/luci-app-adguardhome`（kenzok8 面板）随仓库一起维护，避免上游升级引入 Go 版本或 ACL 冲突；已修复重定向保存后不生效的根因——自定义开关模板 `enable_switch.htm` 只输出 `cbid.*` 隐藏域、缺少标准 `Flag` 依赖的 `cbi.cbe.*` 存在标记，保存基础设置时 `Flag.parse` 会删除 UCI 的 `enabled` 选项，导致服务被停用（显示“未重定向”、dnsmasq 未写入 `127.0.0.1#端口`、Web 3000 端口无法访问）；现改用 `Value` + `rmempty=false/forcewrite=true` 持久化开关，并依赖 procd `procd_add_reload_trigger` 在 uci apply 后自动 reload 应用重定向，切换“作为 dnsmasq 上游服务器”会自动写入 `127.0.0.1#端口` 并设置 `noresolv=1`。
 - **SmartDNS 状态修复**：上游 `smartdns.js` 将 `Promise.all([getServiceStatus()])` 的数组结果直接当布尔值判断（数组恒为真），导致未启用也显示 RUNNING；已在构建时修补为直接返回布尔值并加数组兼容兜底。
-- **默认配置精简**：[scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh) 负责移除 Design 主题、KMS、FTP、IP/MAC 绑定默认包，精简 mwan3 默认配置，并设置 SmartDNS 默认不自动代替 DNSMasq。
+- **默认配置精简**：[scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh) 负责移除 Design 主题、KMS、FTP、IP/MAC 绑定、Bootstrap 主题、DDNS 默认包及 LuCI 集合对 Bootstrap 的依赖，精简 mwan3 默认配置，并设置 SmartDNS 默认不自动代替 DNSMasq。
 - **产物校验**：[scripts/07-verify.sh](scripts/07-verify.sh) 依次校验目标镜像存在、gzip 完整性、squashfs 标识、MBR/GPT 分区容量 ≥ 2G、rootfs 镜像实际容量 ≥ 2G、全部 kmod 版本与官方内核一致、关键内核模块包齐全；任一不达标直接终止。
 - **配置增删插件**：编辑 [config/X86_64.config](config/X86_64.config)，新增 `CONFIG_PACKAGE_<包名>=y` 即启用，删除对应行即不打包；若新增插件不在 Feeds 中，需要在 [scripts/02-fetch-plugins.sh](scripts/02-fetch-plugins.sh) 的 `ENTRIES` 数组中补充候选源。
 
