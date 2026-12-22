@@ -166,29 +166,31 @@ fi
 # luci-light 等集合包默认 DEPENDS +luci-theme-bootstrap，仅设 =n 会被依赖重新拉起，
 # 因此构建前删除所有 Makefile 中的 +luci-theme-bootstrap 依赖（保留主题包自身）。
 step "删除 Feeds/插件 Makefile 中对 +luci-theme-bootstrap 的依赖（保留 Argon 主题）"
-BOOTSTRAP_REFS=0
-for d in feeds package/custom; do
-    [[ -d "${d}" ]] || continue
-    n="$(grep -rlE '\+luci-theme-bootstrap([[:space:]]|$)' "${d}" --include=Makefile 2>/dev/null \
-        | grep -v '/luci-theme-bootstrap/Makefile$' | wc -l | tr -d ' ')"
-    BOOTSTRAP_REFS=$((BOOTSTRAP_REFS + n))
-done
-if [[ "${BOOTSTRAP_REFS:-0}" -gt 0 ]]; then
-    python3 - <<'PY'
+python3 - <<'PY'
 import os, re, subprocess
 
+def find_refs(dirs):
+    files = []
+    for d in dirs:
+        res = subprocess.run(
+            ["grep", "-rlE", r"\+luci-theme-bootstrap([[:space:]]|$)", d, "--include=Makefile"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        if res.returncode not in (0, 1):
+            raise SystemExit(f"grep failed in {d}: exit {res.returncode}")
+        for path in res.stdout.splitlines():
+            if path.endswith("/luci-theme-bootstrap/Makefile"):
+                continue
+            files.append(path)
+    return sorted(set(files))
+
 dirs = [d for d in ("feeds", "package/custom") if os.path.isdir(d)]
-files = []
-for d in dirs:
-    files += subprocess.check_output(
-        ["grep", "-rlE", r"\+luci-theme-bootstrap([[:space:]]|$)", d, "--include=Makefile"],
-        text=True,
-    ).splitlines()
+files = find_refs(dirs)
 pat = re.compile(r"(?<!\S)\+luci-theme-bootstrap(?!\S)")
 changed = []
 for path in files:
-    if path.endswith("/luci-theme-bootstrap/Makefile"):
-        continue
     text = open(path, "r", encoding="utf-8").read()
     new = pat.sub("", text)
     # 清理因删除依赖后只剩续行符/空白的行，避免破坏 Makefile 续行结构
@@ -197,26 +199,15 @@ for path in files:
     if new != text:
         open(path, "w", encoding="utf-8").write(new)
         changed.append(path)
-print("bootstrap dependency patched files:", len(changed))
-for p in changed:
-    print("  -", p)
-PY
-    log "已删除 ${BOOTSTRAP_REFS} 个 Makefile 中的 +luci-theme-bootstrap 依赖"
-else
-    log "未发现对 +luci-theme-bootstrap 的依赖，无需处理"
-fi
 
-# 兜底校验：除主题包自身外不应再有引用
-LEFT=""
-for d in feeds package/custom; do
-    [[ -d "${d}" ]] || continue
-    found="$(grep -rlE '\+luci-theme-bootstrap([[:space:]]|$)' "${d}" --include=Makefile 2>/dev/null \
-        | grep -v '/luci-theme-bootstrap/Makefile$' || true)"
-    [[ -n "${found}" ]] && LEFT="${LEFT}"$'\n'"${found}"
-done
-if [[ -n "${LEFT}" ]]; then
-    warn "仍存在 luci-theme-bootstrap 依赖引用：${LEFT}"
-fi
+left = find_refs(dirs)
+print(f"bootstrap refs found: {len(files)}, patched: {len(changed)}, left: {len(left)}")
+for path in changed:
+    print("  patched:", path)
+for path in left:
+    print("  left:", path)
+PY
+log "已处理 +luci-theme-bootstrap 依赖（保留 luci-theme-bootstrap 主题包自身）"
 
 # ---------------------- 5. MultiWAN3 仅保留规则配置 ----------------------------
 step "精简 MultiWAN3 默认配置：移除 interface / member / policy，仅保留 rule（及 globals）"
