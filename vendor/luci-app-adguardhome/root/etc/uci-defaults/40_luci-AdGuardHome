@@ -1,0 +1,12 @@
+#!/bin/sh
+
+# 清理旧版 ucitracktest 残留（现代 LuCI 使用 procd config.change 触发重载，不再依赖 /etc/config/ucitrack）
+uci -q delete AdGuardHome.AdGuardHome.ucitracktest
+uci -q commit AdGuardHome
+
+[ -x /etc/init.d/AdGuardHome ] && /etc/init.d/AdGuardHome enable >/dev/null 2>&1
+
+rm -f /tmp/luci-indexcache
+
+chmod +x /etc/init.d/AdGuardHome /usr/share/AdGuardHome/*
+exit 0

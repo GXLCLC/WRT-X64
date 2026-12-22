@@ -42,8 +42,7 @@ ENTRIES=(
   # 官方 Feeds 已收录的插件也登记备选源：仅当 Feeds 扫描缺失时才走第三方补漏
   "luci-app-smartdns|luci-app-smartdns|small:luci-app-smartdns|pkgs:luci-app-smartdns"
   "smartdns|smartdns|small:smartdns|pkgs:smartdns"
-  "luci-app-adguardhome|luci-app-adguardhome|small:luci-app-adguardhome|pkgs:luci-app-adguardhome"
-  "adguardhome|adguardhome|small:adguardhome|pkgs:adguardhome"
+  # AdGuardHome（adguardhome / luci-app-adguardhome）已内置到本仓库 vendor/，不再从上游拉取
   "mwan3|mwan3|small:mwan3"
   "luci-theme-argon|luci-theme-argon|small:luci-theme-argon|pkgs:luci-theme-argon"
   "luci-app-argon-config|luci-app-argon-config|small:luci-app-argon-config|pkgs:luci-app-argon-config"
@@ -63,13 +62,11 @@ ENTRIES=(
 
 # 按新要求强制使用 kenzok8/第三方完整版本（即使官方 Feeds 收录同名包也覆盖）
 # - OAF：luci-app-oaf / kmod-oaf / appfilter 必须同一套 kenzok8 版本，否则 ubus "fwx" 接口缺失导致加载失败
-# - AdGuardHome：按新要求替换为 kenzok8 提供的版本
+# - AdGuardHome：已内置在仓库 vendor/ 目录中，直接复制使用（不再从上游拉取）
 FORCE_THIRD_PARTY=(
   "luci-app-oaf"
   "kmod-oaf"
   "appfilter"
-  "luci-app-adguardhome"
-  "adguardhome"
 )
 
 # 强制覆盖后，需要从 package/feeds 移除的官方同名源包目录（避免重复/冲突定义）
@@ -222,6 +219,18 @@ for entry in "${TODO[@]}"; do
     if [[ "${got}" -ne 1 ]]; then
         FAILED+=("${entry}")
     fi
+done
+
+# ------------------- 阶段 2b：本仓库内置 kenzok8 AdGuardHome 软件包 ------------
+step "阶段 2b：复制本仓库内置的 kenzok8 AdGuardHome 软件包（不重新拉取上游，避免版本/冲突问题）"
+mkdir -p package/custom
+for vpkg in adguardhome luci-app-adguardhome; do
+    vsrc="${BUILDER_ROOT}/vendor/${vpkg}"
+    [[ -f "${vsrc}/Makefile" ]] || die "缺少内置软件包目录：${vsrc}（请确认仓库 vendor/ 目录完整）"
+    rm -rf "package/custom/${vpkg}"
+    cp -a "${vsrc}" "package/custom/${vpkg}"
+    INSTALLED_DIRS+=("${vpkg}")
+    log "已复制内置软件包：package/custom/${vpkg}（来源：vendor/${vpkg}）"
 done
 
 # ------------------- 阶段 3：结果汇总 ----------------------------------------

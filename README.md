@@ -24,6 +24,7 @@
 .
 ├── .github/workflows/build-lede-x86-64.yml   # 工作流（仅 workflow_dispatch，每步中文注释）
 ├── config/X86_64.config                      # 插件、驱动、镜像配置（增删插件改这里）
+├── vendor/                                   # 内置 kenzok8 软件包：adguardhome / luci-app-adguardhome（不重新拉取，可直接编辑）
 └── scripts/
     ├── lib/common.sh                         # 公共库：日志/错误上报/前置校验/稀疏克隆/包集成
     ├── 01-init-env.sh                        # 大雕 Feeds 写入 → 批量更新 → 安装 → 扫描成果
@@ -64,13 +65,14 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 - 移除 LEDE `default-settings` 强制写入 root 密码的逻辑，确保空密码生效；
 - 从 `include/target.mk` 默认包清单与最终 `.config` 移除 Design 主题、KMS 服务器（vlmcsd）、FTP 服务器（vsftpd）、IP/MAC 绑定（arpbind）；
 - 精简 MultiWAN3 默认配置：删除 `interface` / `member` / `policy` 段，仅保留 `rule`（及 `globals`）；
-- 首启设置 `smartdns.@smartdns[0].auto_set_dnsmasq='0'`，SmartDNS 默认不勾选“自动代替 DNSMasq”。
+- 首启设置 `smartdns.@smartdns[0].auto_set_dnsmasq='0'`，SmartDNS 默认不勾选“自动代替 DNSMasq”；
+- 修复 `luci-app-smartdns` 状态轮询把 `Promise.all` 数组当布尔值导致“未启用也显示运行中”的显示 Bug。
 
 ## 五、预装插件（16 项，完整依赖）
 
 1. `luci-app-smartdns`（含核心 `smartdns`；默认不自动代替 DNSMasq）
 2. `luci-app-ddnsto`（默认中文，含核心 `ddnsto`）
-3. `luci-app-adguardhome`（**使用 kenzok8 提供的版本**：面板 + 核心 `adguardhome` + 完整依赖）
+3. `luci-app-adguardhome`（**内置 kenzok8 版本**：面板 + 核心 `adguardhome` 1.0.2 + 完整依赖；修复“作为 dnsmasq 上游”重定向保存后未立刻写入 `127.0.0.1#端口` 的问题）
 4. `luci-app-oaf` 应用过滤（**使用 kenzok8 同一套版本**：`luci-app-oaf` + `appfilter` 服务 + `kmod-oaf` 内核模块，修复用户列表/状态加载失败）
 5. `luci-app-turboacc`（**仅保留流量分载、全锥形 NAT、BBR，已移除 SFE/Shortcut-FE**）
 6. `luci-app-mwan3`（含核心 `mwan3`；默认仅保留规则配置）
@@ -85,7 +87,7 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 15. `luci-app-wechatpush`
 16. `luci-app-nlbwmon`（带宽监控，含核心 `nlbwmon`）
 
-**依赖冲突策略**：保留官方内核，除文档指定的 `kmod-oaf` 外禁止引入其他外部 kmod。常规插件优先使用官方 Feeds，仅移除与 Feeds 重名的第三方副本；其中 **AdGuardHome 与 OAF（luci-app-oaf / appfilter / kmod-oaf）按新要求强制使用 kenzok8 完整版本**，会移除对应官方 Feeds 同名链接以避免版本混用。
+**依赖冲突策略**：保留官方内核，除文档指定的 `kmod-oaf` 外禁止引入其他外部 kmod。常规插件优先使用官方 Feeds，仅移除与 Feeds 重名的第三方副本；其中 **AdGuardHome 直接使用本仓库 `vendor/` 内置的 kenzok8 版本**（不再从上游拉取），**OAF（luci-app-oaf / appfilter / kmod-oaf）强制使用 kenzok8 完整版本**，并移除对应官方 Feeds 同名链接以避免版本混用。
 
 **已按要求移除的默认组件**：Design 主题、KMS 服务器（vlmcsd）、FTP 服务器（vsftpd）、IP/MAC 绑定（arpbind）。
 
@@ -110,7 +112,7 @@ src-git routing  https://github.com/coolsnowwolf/routing.git;master
 1. 先批量执行官方 Feeds，扫描 `.feeds-available.list` 找出缺失项；
 2. 只对缺失项启用第三方源：`kenzok8/small-package`（`main`，优先级更高）→ `kenzok8/openwrt-packages`（`master`）；
 3. 仍未找到时回退到独立维护仓库：`destan19/OpenAppFilter`、`timsaya/luci-app-bandix`、`timsaya/openwrt-bandix`；
-4. **强制覆盖**：`luci-app-adguardhome`、`adguardhome`、`luci-app-oaf`、`kmod-oaf`、`appfilter` 始终使用 `small-package` 中 kenzok8 版本，并移除 `package/feeds` 下冲突的官方同名包链接（`luci-app-adguardhome`、`adguardhome`、`open-app-filter`）。
+4. **内置/强制覆盖**：`adguardhome`、`luci-app-adguardhome` 直接从本仓库 `vendor/` 复制（核心固定为 1.0.2，兼容官方 Go 1.27.4），不再联网拉取；`luci-app-oaf`、`kmod-oaf`、`appfilter` 始终使用 `small-package` 中 kenzok8 版本；同时移除 `package/feeds` 下冲突的官方同名包链接（`luci-app-adguardhome`、`adguardhome`、`open-app-filter`）。
 
 ### 拉取与校验策略
 
@@ -126,7 +128,8 @@ src-git routing  https://github.com/coolsnowwolf/routing.git;master
 - **默认设置独立脚本**：密码、IP、主机名、时区、主题等全部在 [scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh)，不耦合进工作流 YAML。
 - **Turbo ACC 精简**：[scripts/04-turboacc.sh](scripts/04-turboacc.sh) 重写配置与启动脚本，删除 LuCI 页面 SFE 选项，并核查包内无 SFE/Shortcut-FE 残留。
 - **OAF 完整版本**：`luci-app-oaf` 调用 ubus `fwx` 接口，必须与 kenzok8 的 `appfilter` 服务（`oafd`）配套；脚本强制使用同一套版本并移除官方 Feeds 旧版 `open-app-filter`，避免“无法获取用户列表 / 状态不显示 / 加载失败”。
-- **AdGuardHome 版本替换**：按新要求强制使用 kenzok8 提供的 `luci-app-adguardhome`（含核心 `adguardhome`），并移除官方 Feeds 同名包链接。
+- **AdGuardHome 内置版本**：`vendor/adguardhome`（核心固定 1.0.2）与 `vendor/luci-app-adguardhome`（kenzok8 面板）随仓库一起维护，避免上游升级引入 Go 版本或 ACL 冲突；已修复重定向配置提交后未及时重载服务的问题，切换“作为 dnsmasq 上游服务器”会自动写入 `127.0.0.1#端口` 并设置 `noresolv=1`。
+- **SmartDNS 状态修复**：上游 `smartdns.js` 将 `Promise.all([getServiceStatus()])` 的数组结果直接当布尔值判断（数组恒为真），导致未启用也显示 RUNNING；已在构建时修补为直接返回布尔值并加数组兼容兜底。
 - **默认配置精简**：[scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh) 负责移除 Design 主题、KMS、FTP、IP/MAC 绑定默认包，精简 mwan3 默认配置，并设置 SmartDNS 默认不自动代替 DNSMasq。
 - **产物校验**：[scripts/07-verify.sh](scripts/07-verify.sh) 依次校验目标镜像存在、gzip 完整性、squashfs 标识、MBR/GPT 分区容量 ≥ 2G、rootfs 镜像实际容量 ≥ 2G、全部 kmod 版本与官方内核一致、关键内核模块包齐全；任一不达标直接终止。
 - **配置增删插件**：编辑 [config/X86_64.config](config/X86_64.config)，新增 `CONFIG_PACKAGE_<包名>=y` 即启用，删除对应行即不打包；若新增插件不在 Feeds 中，需要在 [scripts/02-fetch-plugins.sh](scripts/02-fetch-plugins.sh) 的 `ENTRIES` 数组中补充候选源。

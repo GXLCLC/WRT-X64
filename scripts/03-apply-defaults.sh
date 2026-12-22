@@ -107,6 +107,39 @@ EOF
 chmod +x package/base-files/files/etc/uci-defaults/99-custom-defaults
 log "已生成首启默认设置脚本：/etc/uci-defaults/99-custom-defaults（含 SmartDNS 不自动代替 DNSMasq）"
 
+# ---------------------- 3b. 修复 SmartDNS 状态显示误判 -------------------------
+step "修复 luci-app-smartdns 状态轮询 Bug（Promise.all 返回数组恒为真，导致未启用也显示运行中）"
+SD_JS="feeds/luci/applications/luci-app-smartdns/htdocs/luci-static/resources/view/smartdns/smartdns.js"
+if [[ -f "${SD_JS}" ]]; then
+    python3 - "${SD_JS}" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+new_text, count = re.subn(
+    r"function smartdnsServiceStatus\(\)\s*\{\s*return Promise\.all\(\[\s*getServiceStatus\(\)\s*\]\);\s*\}",
+    "function smartdnsServiceStatus() {\n\treturn getServiceStatus();\n}",
+    text,
+)
+if count:
+    text = new_text
+# 额外兜底：即使上游改回 Promise.all 返回数组，也正确取第一项
+new_text2, count2 = re.subn(
+    r"(view\.innerHTML\s*=\s*smartdnsRenderStatus\()res(\))",
+    r"\1Array.isArray(res) ? res[0] : res\2",
+    text,
+)
+if count2:
+    text = new_text2
+if count or count2:
+    open(path, "w", encoding="utf-8").write(text)
+print("smartdns status patch:", count, count2)
+PY
+    log "已修复 SmartDNS 状态显示误判：${SD_JS}"
+else
+    warn "未找到 ${SD_JS}，跳过 SmartDNS 状态显示修复"
+fi
+
 # ---------------------- 4. 移除官方默认包中不需要的组件 ------------------------
 step "从官方默认包清单移除 Design 主题 / KMS 服务器 / FTP 服务器 / IP-MAC 绑定"
 TARGET_MK="include/target.mk"
