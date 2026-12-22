@@ -36,6 +36,81 @@ grep -q "zonename='${TZ_NAME}'" "${CFG_GEN}" \
     || die "时区名写入失败：未在 ${CFG_GEN} 中匹配到默认时区名定义行。"
 log "已写入：IP=${LAN_IP} 主机名=${FW_HOSTNAME} 时区=${TZ_NAME}(${TZ_CODE})"
 
+# config_generate 默认会给静态接口写入 ip6assign='60'，按新要求默认禁用 IPv6 前缀分配长度
+python3 - "${CFG_GEN}" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+new, count = re.subn(
+    r"(?m)^[ \t]*\[ -e /proc/sys/net/ipv6 \] && uci set network\.\$1\.ip6assign='60'[ \t]*\n",
+    "",
+    text,
+)
+if count:
+    open(path, "w", encoding="utf-8").write(new)
+print("removed ip6assign default lines:", count)
+PY
+if grep -q "ip6assign='60'" "${CFG_GEN}"; then
+    warn "config_generate 中仍存在 ip6assign='60' 默认赋值（将由首启 uci-defaults 删除兜底）"
+else
+    log "已移除 config_generate 中默认的 ip6assign='60'"
+fi
+
+# ---------------------- 1b. 网络 / IPv6 / 防火墙 / BBR 默认源文件 ---------------
+step "写入网络 / IPv6 / 防火墙 FullCone NAT / TCP BBR 默认配置"
+# 防火墙默认启用 FullCone NAT（package/network/config/firewall/files/firewall.config）
+FIREWALL_CFG="package/network/config/firewall/files/firewall.config"
+if [[ -f "${FIREWALL_CFG}" ]]; then
+    python3 - "${FIREWALL_CFG}" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+new, count = re.subn(
+    r"(?m)^([ \t]*option[ \t]+fullcone[ \t]+)0([ \t]*)$",
+    r"\g<1>1\2",
+    text,
+)
+if count:
+    open(path, "w", encoding="utf-8").write(new)
+print("firewall fullcone patched:", count)
+PY
+    grep -qE '^[[:space:]]*option[[:space:]]+fullcone[[:space:]]+1[[:space:]]*$' "${FIREWALL_CFG}" \
+        || die "防火墙默认配置启用 FullCone NAT 失败：${FIREWALL_CFG}"
+    # 防火墙默认 TCP 拥塞控制算法 BBR
+    python3 - "${FIREWALL_CFG}" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+if not re.search(r"(?m)^[ \t]*option[ \t]+tcpcca[ \t]+", text):
+    text, n = re.subn(
+        r"(?m)^([ \t]*option[ \t]+fullcone[ \t]+1[ \t]*)$",
+        r"\1\n\toption tcpcca\t\tbbr",
+        text,
+        count=1,
+    )
+    if n:
+        open(path, "w", encoding="utf-8").write(text)
+print("firewall tcpcca patched")
+PY
+    grep -qE '^[[:space:]]*option[[:space:]]+tcpcca[[:space:]]+bbr[[:space:]]*$' "${FIREWALL_CFG}" \
+        || warn "未能写入 ${FIREWALL_CFG} 的 tcpcca=bbr（将由首启 uci-defaults 兜底）"
+    log "已设置防火墙默认启用 FullCone NAT、TCP CCA=BBR：${FIREWALL_CFG}"
+else
+    warn "未找到 ${FIREWALL_CFG}，将由首启 uci-defaults 设置 firewall.@defaults[0].fullcone='1' 兜底"
+fi
+
+# 系统级默认 TCP 拥塞控制为 BBR（sysctl.d 按文件名顺序加载，99 最后生效）
+mkdir -p package/base-files/files/etc/sysctl.d
+cat > package/base-files/files/etc/sysctl.d/99-custom-bbr.conf <<'EOF'
+# 默认 TCP 拥塞控制为 BBR（配合 fq 队列调度）
+net.core.default_qdisc=fq
+net.ipv4.tcp_congestion_control=bbr
+EOF
+log "已写入默认 BBR sysctl 配置：/etc/sysctl.d/99-custom-bbr.conf"
+
 # ---------------------- 2. 默认 root 密码 --------------------------------------
 step "写入默认 root 密码（替换源码 etc/shadow）"
 SHADOW="package/base-files/files/etc/shadow"
@@ -86,26 +161,57 @@ fi
 mkdir -p package/base-files/files/etc/uci-defaults
 cat > package/base-files/files/etc/uci-defaults/99-custom-defaults <<EOF
 #!/bin/sh
-# 首次启动时执行：固定后台 IP / 主机名 / 时区 / 中文 / Argon 主题
-uci -q batch <<'UCI'
-set system.@system[0].hostname='${FW_HOSTNAME}'
-set system.@system[0].timezone='${TZ_CODE}'
-set system.@system[0].zonename='${TZ_NAME}'
-set network.lan.ipaddr='${LAN_IP}'
-set network.lan.netmask='255.255.255.0'
-set luci.main.lang='${DEFAULT_LANG}'
-set luci.main.mediaurlbase='/luci-static/${DEFAULT_THEME}'
-commit
-UCI
+# 首次启动时执行：固定后台 IP / 主机名 / 时区 / 中文 / Argon 主题 / 网络与防火墙默认项
+
+# 系统 / LuCI 默认
+uci -q set system.@system[0].hostname='${FW_HOSTNAME}'
+uci -q set system.@system[0].timezone='${TZ_CODE}'
+uci -q set system.@system[0].zonename='${TZ_NAME}'
+uci -q commit system
+uci -q set luci.main.lang='${DEFAULT_LANG}'
+uci -q set luci.main.mediaurlbase='/luci-static/${DEFAULT_THEME}'
+uci -q commit luci
+
+# LAN：默认不委派 IPv6 前缀、禁用 IPv6 前缀分配长度
+uci -q set network.lan.ipaddr='${LAN_IP}'
+uci -q set network.lan.netmask='255.255.255.0'
+uci -q set network.lan.delegate='0'
+uci -q delete network.lan.ip6assign 2>/dev/null || true
+
+# WAN：网关跃点默认 1
+if uci -q get network.wan >/dev/null 2>&1; then
+    uci -q set network.wan.metric='1'
+fi
+uci -q commit network
+
+# LAN IPv6 设置：RA 服务 / DHCPv6 服务 / NDP 代理全部为 relay（中继模式）
+if uci -q get dhcp.lan >/dev/null 2>&1; then
+    uci -q set dhcp.lan.ra='relay'
+    uci -q set dhcp.lan.dhcpv6='relay'
+    uci -q set dhcp.lan.ndp='relay'
+    uci -q commit dhcp
+fi
+
+# 防火墙默认启用 FullCone NAT，TCP 拥塞控制算法默认 BBR
+if uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
+    uci -q set firewall.@defaults[0].fullcone='1'
+    uci -q set firewall.@defaults[0].tcpcca='bbr'
+    uci -q commit firewall
+fi
+
 # SmartDNS 默认不勾选“自动代替 DNSMasq”
 if uci -q get smartdns.@smartdns[0] >/dev/null 2>&1; then
     uci -q set smartdns.@smartdns[0].auto_set_dnsmasq='0'
     uci -q commit smartdns
 fi
+
+# TCP 拥塞控制默认 BBR
+sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1
+sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1
 exit 0
 EOF
 chmod +x package/base-files/files/etc/uci-defaults/99-custom-defaults
-log "已生成首启默认设置脚本：/etc/uci-defaults/99-custom-defaults（含 SmartDNS 不自动代替 DNSMasq）"
+log "已生成首启默认设置脚本：/etc/uci-defaults/99-custom-defaults（含 IPv6/防火墙/BBR/SmartDNS 默认项）"
 
 # ---------------------- 3b. 修复 SmartDNS 状态显示误判 -------------------------
 step "修复 luci-app-smartdns 状态轮询 Bug（Promise.all 返回数组恒为真，导致未启用也显示运行中）"
@@ -249,3 +355,6 @@ fi
 log "主机名：${FW_HOSTNAME}"
 log "时区：${TZ_NAME}（${TZ_CODE}）"
 log "主题：${DEFAULT_THEME} / 语言：${DEFAULT_LANG}"
+log "网络默认：LAN 不委派 IPv6 前缀 / 禁用 IPv6 前缀分配长度 / RA+DHCPv6+NDP=relay；WAN 网关跃点=1"
+log "防火墙默认：FullCone NAT 启用 / TCP CCA=BBR；系统默认 TCP 拥塞控制=BBR"
+log "AdGuardHome 默认拦截清单：仅保留 GXLCLC/Ad-blocking-list 推荐的 3 个清单"

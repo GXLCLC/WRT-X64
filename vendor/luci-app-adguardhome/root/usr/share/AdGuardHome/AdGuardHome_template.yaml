@@ -91,13 +91,17 @@ tls:
   private_key_path: ""
 filters:
 - enabled: true
-  url: https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt
-  name: AdGuard DNS filter
-  id: 1628750870
+  url: https://anti-ad.net/adguard.txt
+  name: anti-AD命中率最高列表
+  id: 139789122
 - enabled: true
-  url: https://anti-ad.net/easylist.txt
-  name: 'CHN: anti-AD'
-  id: 1628750871
+  url: https://ghproxy.net/https://raw.githubusercontent.com/2771936993/HG/main/hg1.txt
+  name: 海哥的清单
+  id: 139789201
+- enabled: true
+  url: https://ghproxy.net/https://raw.githubusercontent.com/GXLCLC/Ad-blocking-list/refs/heads/main/adlist
+  name: 刘淳的拦截清单
+  id: 139789202
 whitelist_filters: []
 user_rules: []
 dhcp:

@@ -43,7 +43,10 @@ inital_conf() {
 	config_get "fullcone_nat" "config" "fullcone_nat" "0"
 
 	[ ! -e "/lib/modules/$(uname -r)/xt_FLOWOFFLOAD.ko" ] && { sw_flow="0"; hw_flow="0"; }
-	[ ! -e "/lib/modules/$(uname -r)/tcp_bbr.ko" ] && bbr_cca="0"
+	if [ ! -e "/lib/modules/$(uname -r)/tcp_bbr.ko" ] && \
+	   ! grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+		bbr_cca="0"
+	fi
 }
 
 start() {
@@ -55,6 +58,7 @@ start() {
 	uci commit firewall
 
 	if [ "${bbr_cca}" -eq "1" ]; then
+		sysctl -w net.core.default_qdisc="fq" >/dev/null 2>&1
 		sysctl -w net.ipv4.tcp_congestion_control="bbr" >/dev/null 2>&1
 	else
 		sysctl -w net.ipv4.tcp_congestion_control="cubic" >/dev/null 2>&1
