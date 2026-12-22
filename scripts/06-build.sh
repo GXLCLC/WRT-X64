@@ -39,8 +39,10 @@ if [[ "${RC}" -ne 0 ]]; then
         echo "目标内核：${KERNEL_FULL}"
         echo
         echo "---- 缺失依赖 / 路径错误 / 分支异常 / 模块冲突 关键行 ----"
-        grep -nE "ERROR[: ]|error:|Error [0-9]+|No such file or directory|No rule to make target|conflicts with|conflict|is not installed|not found|failed|Download failed|fatal:|make(\[[0-9]+\])?: \*\*\*" "${LOG}" \
-            | tail -n 120 || true
+        grep -nE "ERROR[: ]|ERROR: package/|error:|Error [0-9]+|No such file or directory|No rule to make target|conflicts with|conflict|is not installed|not found|failed|Download failed|failed to build|trying to overwrite|requires go|fatal:|make(\[[0-9]+\])?: \*\*\*" "${LOG}" \
+            | grep -vE "for mod in|modules\.builtin|echo \"ERROR: module" \
+            | awk 'length($0) <= 600' \
+            | tail -n 150 || true
         echo
         echo "---- 最后 80 行日志上下文 ----"
         tail -n 80 "${LOG}"

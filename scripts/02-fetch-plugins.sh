@@ -346,6 +346,33 @@ else
     warn "未找到 ${DDNSTO_MK}，跳过 ddnsto 下载源加固"
 fi
 
+step "阶段 3e：固定 AdGuardHome 核心为 1.0.2（官方 Go 1.27.4 不满足 1.0.3 的 go >= 1.27.5）"
+ADG_MK="package/custom/adguardhome/Makefile"
+if [[ -f "${ADG_MK}" ]]; then
+    python3 - "${ADG_MK}" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+pins = {
+    "PKG_VERSION": "1.0.2",
+    "PKG_HASH": "9d50be5eec8527b6fe4cdb62f7e9a7329964698625056688cb2ab5daab6cc29b",
+    "FRONTEND_HASH": "aac615d53d86b821038937614b1746193fb1e7a92eb1a11943580476d9a16c92",
+}
+changed = []
+for key, val in pins.items():
+    new_text, n = re.subn(rf"(?m)^{key}:=.*$", f"{key}:={val}", text)
+    if n:
+        text = new_text
+        changed.append(key)
+open(path, "w", encoding="utf-8").write(text)
+print("adguardhome pinned fields:", ",".join(changed))
+PY
+    log "已将 AdGuardHome 核心固定为 kenzok8 1.0.2 版本（兼容官方 Go 1.27.4）"
+else
+    warn "未找到 ${ADG_MK}，跳过 AdGuardHome 版本固定"
+fi
+
 # ------------------- 阶段 4：依赖可用性前置校验 -------------------------------
 step "阶段 4：依赖可用性前置校验（内核模块定义 / luci.mk / rust 映射）"
 grep -qE 'KernelPackage/ipt-offload' package/kernel/linux/modules/netfilter.mk \
