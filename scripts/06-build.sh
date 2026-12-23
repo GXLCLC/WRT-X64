@@ -22,6 +22,13 @@ make download -j"${JOBS}" V=s > "${LOG}" 2>&1 || warn "部分源码包下载失�
 find dl -maxdepth 1 -type f -size -1024c -print -delete 2>/dev/null | sed 's/^/  清理不完整下载：/' || true
 make download -j"${JOBS}" V=s >> "${LOG}" 2>&1 || true
 
+# ---------------------- 修复 host 工具并行依赖 ---------------------------------
+step "修复 host 工具并行依赖：dwarves 需要 cmake/ninja 先完成安装"
+if [[ -f tools/Makefile ]] && ! grep -q 'dwarves/compile.*cmake/compile' tools/Makefile; then
+    echo '$(curdir)/dwarves/compile += $(curdir)/cmake/compile $(curdir)/ninja/compile' >> tools/Makefile
+    log "已为 tools/dwarves 补充 cmake/ninja 编译依赖"
+fi
+
 # ---------------------- 严格编译 -----------------------------------------------
 step "开始编译固件（-j${JOBS} V=s，严格模式：不使用 -k，不跳过失败包）"
 # 临时移除 ERR trap，避免 make 返回非零时提前触发公共错误处理，跳过下方错误定位摘要

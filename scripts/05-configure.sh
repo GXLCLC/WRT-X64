@@ -74,7 +74,7 @@ if [[ -d package/custom ]]; then
             log "保留 kenzok8 覆盖包：${pkg_dir}"
             continue
         fi
-        if [[ "${#FEED_NAMES[@]}" -gt 0 ]] && printf '%s\n' "${FEED_NAMES[@]}" | grep -Fqx "${pkg_name}"; then
+        if [[ "${#FEED_NAMES[@]}" -gt 0 ]] && grep -Fqx "${pkg_name}" < <(printf '%s\n' "${FEED_NAMES[@]}"); then
             warn "发现重名冲突，移除第三方副本：${pkg_dir}（保留 Feeds 官方版本 ${pkg_name}）"
             rm -rf "${pkg_dir}"
         fi
