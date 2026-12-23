@@ -500,7 +500,8 @@ start_service() {
 
 	if [ ! -f "$binpath" ]; then
 		_do_redirect 0
-		/usr/share/AdGuardHome/update_core.sh >/tmp/AdGuardHome_update.log 2>&1 &
+		# 关闭 procd 锁文件描述符，避免后台任务长时间占用锁导致 status/stop 等阻塞
+		/usr/share/AdGuardHome/update_core.sh >/tmp/AdGuardHome_update.log 2>&1 1000>&- &
 		exit 0
 	fi
 
@@ -567,7 +568,8 @@ start_service() {
 
 	echo "AdGuardHome service enabled (switch=$enabled)"
 
-	(sleep 10 && \
+	# 关闭 procd 锁文件描述符，避免 sleep 10 期间持有 procd_AdGuardHome.lock 导致状态检测阻塞
+	(exec 1000>&-; sleep 10 && \
 		pgrep "${binpath##*/}" >/dev/null 2>&1 || { \
 			logger -t AdGuardHome "no process found after 10s, canceling redirect"; \
 			_do_redirect 0; \
