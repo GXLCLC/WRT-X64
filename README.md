@@ -81,8 +81,7 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 4. `luci-app-oaf` 应用过滤（**使用 kenzok8 同一套版本**：`luci-app-oaf` + `appfilter` 服务 + `kmod-oaf` 内核模块，修复用户列表/状态加载失败）
 5. `luci-app-turboacc`（**仅保留流量分载、全锥形 NAT、BBR，已移除 SFE/Shortcut-FE**）
 6. `luci-app-mwan3`（含核心 `mwan3`；默认仅保留规则配置）
-7. `luci-app-argon-config`
-8. `luci-theme-argon`
+7. `luci-theme-argon`（强制同步上游最新 **3.2.3**，配置页已内置，不再安装旧版独立 `luci-app-argon-config`）
 9. `luci-app-bandix`（流量监控，前后端 `luci-app-bandix` + `bandix`）
 10. `luci-app-easytier`（异地组网，含核心 `easytier` + `kmod-tun`）
 11. `luci-app-wol`（预装后端 `etherwake` + `wol` + `wakeonlan`）

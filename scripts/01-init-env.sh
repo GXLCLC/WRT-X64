@@ -63,7 +63,7 @@ log "Feeds 可用软件包数量：${COUNT}（清单已写入 .feeds-available.l
 
 step "扫描文档预装插件在 Feeds 中的覆盖情况（缺失项将由第三方源补漏）"
 for p in luci-app-smartdns smartdns luci-app-adguardhome adguardhome \
-         luci-app-mwan3 mwan3 luci-theme-argon luci-app-argon-config \
+         luci-app-mwan3 mwan3 luci-theme-argon \
          luci-app-wol luci-app-upnp luci-app-ttyd luci-app-autoreboot \
          luci-app-wechatpush luci-app-nlbwmon nlbwmon; do
     if grep -qx "${p}" .feeds-available.list; then

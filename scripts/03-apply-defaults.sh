@@ -185,6 +185,14 @@ desc = (
 new, n = re.subn(r'(?m)^echo "DISTRIB_DESCRIPTION=.*$', lambda _m: desc, text, count=1)
 if n != 1:
     raise SystemExit("未在 default-settings 中找到 DISTRIB_DESCRIPTION 写入行")
+# LuCI 概览页“固件版本”读取 /usr/lib/os-release 的 OPENWRT_RELEASE（description+revision），
+# 同步写入构建者与构建时间，避免只显示上游默认的 LEDE R<日期>
+release_line = (
+    f"echo 'OPENWRT_RELEASE=\"LEDE by {owner} (Build: {btime}) R@BUILD_DATE@\"' >> /usr/lib/os-release"
+)
+new, n2 = re.subn(r"(?m)^echo 'OPENWRT_RELEASE=.*$", lambda _m: release_line, new, count=1)
+if n2 != 1:
+    raise SystemExit("未在 default-settings 中找到 OPENWRT_RELEASE 写入行")
 open(path, "w", encoding="utf-8").write(new)
 PY
     log "已修补首启脚本构建信息：${DS_SCRIPT}"
@@ -302,9 +310,32 @@ if uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
     uci -q commit firewall
 fi
 
-# SmartDNS 默认不勾选“自动代替 DNSMasq”
+# SmartDNS 默认不勾选“自动代替 DNSMasq”，默认本地端口 6053，并预置 4 个上游 DNS 服务器
 if uci -q get smartdns.@smartdns[0] >/dev/null 2>&1; then
     uci -q set smartdns.@smartdns[0].auto_set_dnsmasq='0'
+    uci -q set smartdns.@smartdns[0].port='6053'
+    if ! uci -q show smartdns | grep -q '=server$'; then
+        uci -q set smartdns.alidns=server
+        uci -q set smartdns.alidns.enabled='1'
+        uci -q set smartdns.alidns.name='阿里DNS'
+        uci -q set smartdns.alidns.ip='223.5.5.5'
+        uci -q set smartdns.alidns.type='udp'
+        uci -q set smartdns.tencentdns=server
+        uci -q set smartdns.tencentdns.enabled='1'
+        uci -q set smartdns.tencentdns.name='腾讯DNS'
+        uci -q set smartdns.tencentdns.ip='119.29.29.29'
+        uci -q set smartdns.tencentdns.type='udp'
+        uci -q set smartdns.dns114=server
+        uci -q set smartdns.dns114.enabled='1'
+        uci -q set smartdns.dns114.name='114DNS'
+        uci -q set smartdns.dns114.ip='114.114.114.114'
+        uci -q set smartdns.dns114.type='udp'
+        uci -q set smartdns.cloudflare=server
+        uci -q set smartdns.cloudflare.enabled='1'
+        uci -q set smartdns.cloudflare.name='Cloudflare'
+        uci -q set smartdns.cloudflare.ip='1.1.1.1'
+        uci -q set smartdns.cloudflare.type='udp'
+    fi
     uci -q commit smartdns
 fi
 
@@ -347,6 +378,51 @@ PY
     log "已修复 SmartDNS 状态显示误判：${SD_JS}"
 else
     warn "未找到 ${SD_JS}，跳过 SmartDNS 状态显示修复"
+fi
+
+step "修复 SmartDNS 表格表头重复（关闭说明行）并将默认本地端口设为 6053"
+if [[ -f "${SD_JS}" ]]; then
+    python3 - "${SD_JS}" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+
+# 1) 关闭各 GridSection 的说明行：新版 LuCI 会把 option.description 渲染成额外一行，
+#    在 Argon 下与表头样式相同，表现为表头“启用 / DNS服务器名称 / ip / 端口 / 类型 / 服务器组”重复
+anchors = [
+    ('s = m.section(form.GridSection, "server",', "s"),
+    ("o = s.taboption('files', form.SectionValue, '__files__', form.GridSection, 'download-file',", "ss"),
+    ("o = s.taboption('domain-rule-list', form.SectionValue, '__domain-rule-list__', form.GridSection, 'domain-rule-list',", "ss"),
+    ("o = s.taboption('ip-rule-list', form.SectionValue, '__ip-rule-list__', form.GridSection, 'ip-rule-list',", "ss"),
+]
+patched = 0
+for anchor, var in anchors:
+    pos = text.find(anchor)
+    if pos < 0:
+        raise SystemExit(f"未找到 SmartDNS 表格定义：{anchor}")
+    m = re.search(rf"(?m)^[ \t]*{re.escape(var)}\.sortable = true;[ \t]*$", text[pos:])
+    if not m:
+        raise SystemExit(f"未找到 {var}.sortable 定义：{anchor}")
+    insert_at = pos + m.end()
+    if f"{var}.nodescriptions = true;" not in text[insert_at:insert_at + 160]:
+        text = text[:insert_at] + f"\n\t\t{var}.nodescriptions = true;" + text[insert_at:]
+        patched += 1
+
+# 2) 默认本地端口 53 -> 6053
+text, n_port = re.subn(
+    r'(form\.Value, "port", _\("Local Port"\),[\s\S]*?o\.placeholder = )53(;\s*\n\s*o\.default = )53;',
+    r'\g<1>6053\g<2>6053;',
+    text,
+)
+if n_port != 1:
+    raise SystemExit("未找到 SmartDNS Local Port 默认值定义")
+open(path, "w", encoding="utf-8").write(text)
+print("smartdns nodescriptions patched:", patched, "port default patched:", n_port)
+PY
+    log "已关闭 SmartDNS 表格重复表头并设置默认本地端口 6053：${SD_JS}"
+else
+    warn "未找到 ${SD_JS}，跳过 SmartDNS 表格与默认端口修复"
 fi
 
 # ---------------------- 4. 移除官方默认包中不需要的组件 ------------------------

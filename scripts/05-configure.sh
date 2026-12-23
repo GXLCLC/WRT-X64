@@ -38,8 +38,9 @@ step "冲突处理：按新要求保留 kenzok8 覆盖包，其余移除与官�
 OVERRIDE_PKGS=(
   luci-app-adguardhome adguardhome
   luci-app-oaf oaf open-app-filter kmod-oaf appfilter
+  luci-theme-argon
 )
-OVERRIDE_FEED_DIRS=(open-app-filter adguardhome luci-app-adguardhome)
+OVERRIDE_FEED_DIRS=(open-app-filter adguardhome luci-app-adguardhome luci-theme-argon luci-app-argon-config)
 
 if [[ -d package/feeds ]]; then
     for d in "${OVERRIDE_FEED_DIRS[@]}"; do
@@ -117,6 +118,9 @@ for name in "${ENABLED_LUCI[@]}"; do
     esac
     pdir="$(find_pkg_dir "${name}" || true)"
     [[ -n "${pdir}" ]] || continue
+    # 优先遵从 Makefile 中显式声明的 LUCI_BASENAME（如 Argon 3.x 为 argon-config）
+    base_in_mk="$(sed -nE 's/^LUCI_BASENAME[?:]?=[[:space:]]*([^[:space:]]+).*/\1/p' "${pdir}/Makefile" 2>/dev/null | head -n 1)"
+    [[ -n "${base_in_mk}" ]] && base="${base_in_mk}"
     # 仅处理通过 luci.mk 构建、且确实带有独立 po/zh_Hans 或 po/zh-cn 目录的插件
     if grep -q 'luci\.mk' "${pdir}/Makefile" 2>/dev/null \
        && { [[ -d "${pdir}/po/zh_Hans" ]] || [[ -d "${pdir}/po/zh-cn" ]]; }; then

@@ -44,8 +44,8 @@ ENTRIES=(
   "smartdns|smartdns|small:smartdns|pkgs:smartdns"
   # AdGuardHome（adguardhome / luci-app-adguardhome）已内置到本仓库 vendor/，不再从上游拉取
   "mwan3|mwan3|small:mwan3"
+  # Argon 主题强制使用上游最新 3.x（3.2.3 起配置页已内置，不再需要独立 luci-app-argon-config）
   "luci-theme-argon|luci-theme-argon|small:luci-theme-argon|pkgs:luci-theme-argon"
-  "luci-app-argon-config|luci-app-argon-config|small:luci-app-argon-config|pkgs:luci-app-argon-config"
   "luci-app-autoreboot|luci-app-autoreboot|small:other/lean/luci-app-autoreboot"
   "luci-app-wechatpush|luci-app-wechatpush|small:luci-app-wechatpush|pkgs:luci-app-wechatpush"
   # 官方 Feeds 未收录的第三方插件
@@ -67,6 +67,7 @@ FORCE_THIRD_PARTY=(
   "luci-app-oaf"
   "kmod-oaf"
   "appfilter"
+  "luci-theme-argon"
 )
 
 # 强制覆盖后，需要从 package/feeds 移除的官方同名源包目录（避免重复/冲突定义）
@@ -74,6 +75,8 @@ OVERRIDE_FEED_DIRS=(
   "open-app-filter"
   "adguardhome"
   "luci-app-adguardhome"
+  "luci-theme-argon"
+  "luci-app-argon-config"
 )
 
 declare -A REQ_PATHS=()   # 仓库key -> 待稀疏检出路径（空格分隔）
@@ -397,6 +400,19 @@ PY
 else
     die "未找到 ${GO_MK}，无法升级 Go 版本以满足 AdGuardHome 1.0.3"
 fi
+
+step "阶段 3f：校验 Argon 主题已同步上游最新版 >= 3.2.3，且无旧版独立配置插件残留"
+ARGON_MK="package/custom/luci-theme-argon/Makefile"
+[[ -f "${ARGON_MK}" ]] || die "未找到第三方 Argon 主题包：${ARGON_MK}"
+ARGON_VER="$(sed -n 's/^PKG_VERSION:=[[:space:]]*//p' "${ARGON_MK}" | head -n 1)"
+[[ -n "${ARGON_VER}" ]] || die "无法从 ${ARGON_MK} 解析 PKG_VERSION"
+if [[ "$(printf '%s\n%s\n' "3.2.3" "${ARGON_VER}" | sort -V | head -n 1)" != "3.2.3" ]]; then
+    die "Argon 主题版本过低：${ARGON_VER}（要求同步上游 >= 3.2.3）"
+fi
+if [[ -d "package/custom/luci-app-argon-config" ]]; then
+    die "仍存在旧版独立 luci-app-argon-config 插件，会与 Argon 3.x 内置配置冲突，请移除该插件条目"
+fi
+log "Argon 主题版本校验通过：${ARGON_VER}（配置页已内置，旧版独立配置插件已从 Feed 移除）"
 
 # ------------------- 阶段 4：依赖可用性前置校验 -------------------------------
 step "阶段 4：依赖可用性前置校验（内核模块定义 / luci.mk / rust 映射）"
