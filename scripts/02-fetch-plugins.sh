@@ -355,31 +355,47 @@ else
     warn "未找到 ${DDNSTO_MK}，跳过 ddnsto 下载源加固"
 fi
 
-step "阶段 3e：固定 AdGuardHome 核心为 1.0.2（官方 Go 1.27.4 不满足 1.0.3 的 go >= 1.27.5）"
+step "阶段 3e：校验 AdGuardHome 核心为最新 1.0.3，并升级官方 Go 至 >= 1.27.5"
 ADG_MK="package/custom/adguardhome/Makefile"
 if [[ -f "${ADG_MK}" ]]; then
-    python3 - "${ADG_MK}" <<'PY'
+    grep -qE '^PKG_VERSION:=1\.0\.3[[:space:]]*$' "${ADG_MK}" \
+        || die "内置 AdGuardHome 版本不是 1.0.3：${ADG_MK}（请同步 vendor/adguardhome 上游最新版本）"
+    grep -qE '^PKG_HASH:=2e93c47d6efb85d0be46bca4d7de4d42fcdaefba192d5d0ec462c07fb5b495bf[[:space:]]*$' "${ADG_MK}" \
+        || die "AdGuardHome 1.0.3 源码哈希不匹配：${ADG_MK}"
+    grep -qE '^FRONTEND_HASH:=97c9afe7dca1cfd406d232b753ccc79f418dd7bfa47a057deb99da173381e4c4[[:space:]]*$' "${ADG_MK}" \
+        || die "AdGuardHome 1.0.3 前端哈希不匹配：${ADG_MK}"
+    log "AdGuardHome 核心版本校验通过：1.0.3（已同步上游最新版本）"
+else
+    die "未找到 ${ADG_MK}，无法校验 AdGuardHome 1.0.3"
+fi
+
+# AdGuardHome 1.0.3 要求 go >= 1.27.5；官方 Feeds 当前为 1.27.4，构建前自动升级 Go 版本
+GO_MK="feeds/packages/lang/golang/golang/Makefile"
+if [[ -f "${GO_MK}" ]]; then
+    python3 - "${GO_MK}" <<'PY'
 import re, sys
 
 path = sys.argv[1]
 text = open(path, "r", encoding="utf-8").read()
-pins = {
-    "PKG_VERSION": "1.0.2",
-    "PKG_HASH": "9d50be5eec8527b6fe4cdb62f7e9a7329964698625056688cb2ab5daab6cc29b",
-    "FRONTEND_HASH": "aac615d53d86b821038937614b1746193fb1e7a92eb1a11943580476d9a16c92",
-}
-changed = []
-for key, val in pins.items():
-    new_text, n = re.subn(rf"(?m)^{key}:=.*$", f"{key}:={val}", text)
-    if n:
-        text = new_text
-        changed.append(key)
-open(path, "w", encoding="utf-8").write(text)
-print("adguardhome pinned fields:", ",".join(changed))
+TARGET = (1, 27, 5)
+TARGET_HASH = "72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779"
+mm = re.search(r"(?m)^GO_VERSION_MAJOR_MINOR:=(\d+)\.(\d+)\s*$", text)
+pm = re.search(r"(?m)^GO_VERSION_PATCH:=(\d+)\s*$", text)
+if not mm or not pm:
+    raise SystemExit("无法解析 golang Makefile 版本字段")
+cur = (int(mm.group(1)), int(mm.group(2)), int(pm.group(1)))
+if cur < TARGET:
+    text = re.sub(r"(?m)^GO_VERSION_MAJOR_MINOR:=.*$", "GO_VERSION_MAJOR_MINOR:=1.27", text)
+    text = re.sub(r"(?m)^GO_VERSION_PATCH:=.*$", "GO_VERSION_PATCH:=5", text)
+    text = re.sub(r"(?m)^PKG_HASH:=.*$", f"PKG_HASH:={TARGET_HASH}", text)
+    open(path, "w", encoding="utf-8").write(text)
+    print(f"golang upgraded: {cur[0]}.{cur[1]}.{cur[2]} -> 1.27.5")
+else:
+    print(f"golang version ok: {cur[0]}.{cur[1]}.{cur[2]}")
 PY
-    log "已将 AdGuardHome 核心固定为 kenzok8 1.0.2 版本（兼容官方 Go 1.27.4）"
+    log "已确保官方 Go 版本 >= 1.27.5（满足 AdGuardHome 1.0.3 的 go >= 1.27.5 要求）"
 else
-    warn "未找到 ${ADG_MK}，跳过 AdGuardHome 版本固定"
+    die "未找到 ${GO_MK}，无法升级 Go 版本以满足 AdGuardHome 1.0.3"
 fi
 
 # ------------------- 阶段 4：依赖可用性前置校验 -------------------------------

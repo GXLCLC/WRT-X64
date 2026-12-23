@@ -11,6 +11,7 @@ permissions:
 
 env:
   TZ: Asia/Shanghai
+  BUILD_OWNER: ${{ github.repository_owner }}
   SOURCE_URL: https://github.com/coolsnowwolf/lede
   SOURCE_BRANCH: master
   OPENWRT_ROOT: ${{ github.workspace }}/lede

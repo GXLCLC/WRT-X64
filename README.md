@@ -66,8 +66,9 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 - 从 `include/target.mk` 默认包清单与最终 `.config` 移除 Design 主题、KMS 服务器（vlmcsd）、FTP 服务器（vsftpd）、IP/MAC 绑定（arpbind）、Bootstrap 主题（仅保留 Argon）与 DDNS（`luci-app-ddns` / `ddns-scripts*`）；
 - 删除 `feeds/luci` 集合包（如 `luci-light`）Makefile 中对 `+luci-theme-bootstrap` 的强制依赖，避免仅设 `=n` 后被依赖重新拉起；
 - 精简 MultiWAN3 默认配置：删除 `interface` / `member` / `policy` 段，仅保留 `rule`（及 `globals`）；
-- 网络默认：LAN 接口不勾选“委派 IPv6 前缀”（`delegate='0'`）、禁用 IPv6 前缀分配长度（移除 `ip6assign`），IPv6 设置中的 RA 服务、DHCPv6 服务、NDP 代理全部设为中继模式（`relay`）；WAN 接口网关跃点（`metric`）默认为 `1`；
-- 防火墙默认启用 FullCone NAT（`firewall.@defaults[0].fullcone='1'`），TCP 拥塞控制算法默认 `bbr`（`firewall.@defaults[0].tcpcca='bbr'`），并写入 `/etc/sysctl.d/99-custom-bbr.conf` 与 Turbo ACC 默认配置，保证系统级 TCP 拥塞控制默认为 BBR；
+- 网络默认：LAN 接口不勾选“委派 IPv6 前缀”（`delegate='0'`）、禁用 IPv6 前缀分配长度（移除 `ip6assign`），IPv6 设置中的 RA 服务、DHCPv6 服务、NDP 代理全部设为中继模式（`relay`）；WAN 接口网关跃点（`metric`）默认为 `1`；WAN6 接口不勾选 IPv6 源路由（`sourcefilter='0'`）与委派 IPv6 前缀（`delegate='0'`），并创建/设置 `dhcp.wan6` 勾选“指定的主接口”（`master='1'`）；
+- 防火墙默认启用 FullCone NAT（`firewall.@defaults[0].fullcone='1'`），TCP 拥塞控制算法默认 `bbr`（`firewall.@defaults[0].tcpcca='bbr'`），输入 / 出站 / 转发策略全部为 ACCEPT；并写入 `/etc/sysctl.d/99-custom-bbr.conf` 与 Turbo ACC 默认配置，保证系统级 TCP 拥塞控制默认为 BBR；
+- 构建固件时写入 GitHub 用户名（`BUILD_OWNER`，默认 `GXLCLC`）与构建时间到 `/etc/openwrt_release`、`/usr/lib/os-release` 及登录横幅 `/etc/banner`；
 - AdGuardHome 默认配置与模板中的原有拦截清单已全部清空，预置 `https://github.com/GXLCLC/Ad-blocking-list` 推荐的 3 个拦截清单：anti-AD 命中率最高列表、海哥的清单、刘淳的拦截清单；
 - 首启设置 `smartdns.@smartdns[0].auto_set_dnsmasq='0'`，SmartDNS 默认不勾选“自动代替 DNSMasq”；
 - 修复 `luci-app-smartdns` 状态轮询把 `Promise.all` 数组当布尔值导致“未启用也显示运行中”的显示 Bug。
@@ -76,7 +77,7 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 
 1. `luci-app-smartdns`（含核心 `smartdns`；默认不自动代替 DNSMasq）
 2. `luci-app-ddnsto`（默认中文，含核心 `ddnsto`）
-3. `luci-app-adguardhome`（**内置 kenzok8 版本**：面板 + 核心 `adguardhome` 1.0.2 + 完整依赖；修复保存基础设置时 `enabled` 选项被误删导致服务停用、重定向失效、无法写入 `127.0.0.1#端口` 及 3000 端口无法访问的问题；默认仅预置 `GXLCLC/Ad-blocking-list` 推荐的 3 个拦截清单）
+3. `luci-app-adguardhome`（**内置 kenzok8 版本**：面板 + 核心 `adguardhome` 1.0.3 + 完整依赖，构建时自动将官方 Go 升级至 1.27.5 以满足其 `go >= 1.27.5` 要求；修复保存基础设置时 `enabled` 选项被误删导致服务停用、重定向失效、无法写入 `127.0.0.1#端口` 及 3000 端口无法访问的问题；默认仅预置 `GXLCLC/Ad-blocking-list` 推荐的 3 个拦截清单）
 4. `luci-app-oaf` 应用过滤（**使用 kenzok8 同一套版本**：`luci-app-oaf` + `appfilter` 服务 + `kmod-oaf` 内核模块，修复用户列表/状态加载失败）
 5. `luci-app-turboacc`（**仅保留流量分载、全锥形 NAT、BBR，已移除 SFE/Shortcut-FE**）
 6. `luci-app-mwan3`（含核心 `mwan3`；默认仅保留规则配置）
@@ -84,7 +85,7 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 8. `luci-theme-argon`
 9. `luci-app-bandix`（流量监控，前后端 `luci-app-bandix` + `bandix`）
 10. `luci-app-easytier`（异地组网，含核心 `easytier` + `kmod-tun`）
-11. `luci-app-wol`（预装后端 `etherwake` + `wol`）
+11. `luci-app-wol`（预装后端 `etherwake` + `wol` + `wakeonlan`）
 12. `luci-app-upnp`（含 `miniupnpd-nftables`）
 13. `luci-app-ttyd`（含核心 `ttyd`）
 14. `luci-app-autoreboot`
@@ -116,7 +117,7 @@ src-git routing  https://github.com/coolsnowwolf/routing.git;master
 1. 先批量执行官方 Feeds，扫描 `.feeds-available.list` 找出缺失项；
 2. 只对缺失项启用第三方源：`kenzok8/small-package`（`main`，优先级更高）→ `kenzok8/openwrt-packages`（`master`）；
 3. 仍未找到时回退到独立维护仓库：`destan19/OpenAppFilter`、`timsaya/luci-app-bandix`、`timsaya/openwrt-bandix`；
-4. **内置/强制覆盖**：`adguardhome`、`luci-app-adguardhome` 直接从本仓库 `vendor/` 复制（核心固定为 1.0.2，兼容官方 Go 1.27.4），不再联网拉取；`luci-app-oaf`、`kmod-oaf`、`appfilter` 始终使用 `small-package` 中 kenzok8 版本；同时移除 `package/feeds` 下冲突的官方同名包链接（`luci-app-adguardhome`、`adguardhome`、`open-app-filter`）。
+4. **内置/强制覆盖**：`adguardhome`、`luci-app-adguardhome` 直接从本仓库 `vendor/` 复制（核心同步上游最新 1.0.3，构建前自动将官方 Feeds 的 Go 1.27.4 升级至 1.27.5 以满足依赖），不再联网拉取；`luci-app-oaf`、`kmod-oaf`、`appfilter` 始终使用 `small-package` 中 kenzok8 版本；同时移除 `package/feeds` 下冲突的官方同名包链接（`luci-app-adguardhome`、`adguardhome`、`open-app-filter`）。
 
 ### 拉取与校验策略
 
@@ -132,7 +133,7 @@ src-git routing  https://github.com/coolsnowwolf/routing.git;master
 - **默认设置独立脚本**：密码、IP、主机名、时区、主题等全部在 [scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh)，不耦合进工作流 YAML。
 - **Turbo ACC 精简**：[scripts/04-turboacc.sh](scripts/04-turboacc.sh) 重写配置与启动脚本，删除 LuCI 页面 SFE 选项，并核查包内无 SFE/Shortcut-FE 残留。
 - **OAF 完整版本**：`luci-app-oaf` 调用 ubus `fwx` 接口，必须与 kenzok8 的 `appfilter` 服务（`oafd`）配套；脚本强制使用同一套版本并移除官方 Feeds 旧版 `open-app-filter`，避免“无法获取用户列表 / 状态不显示 / 加载失败”。
-- **AdGuardHome 内置版本**：`vendor/adguardhome`（核心固定 1.0.2）与 `vendor/luci-app-adguardhome`（kenzok8 面板）随仓库一起维护，避免上游升级引入 Go 版本或 ACL 冲突；已修复重定向保存后不生效的根因——自定义开关模板 `enable_switch.htm` 只输出 `cbid.*` 隐藏域、缺少标准 `Flag` 依赖的 `cbi.cbe.*` 存在标记，保存基础设置时 `Flag.parse` 会删除 UCI 的 `enabled` 选项，导致服务被停用（显示“未重定向”、dnsmasq 未写入 `127.0.0.1#端口`、Web 3000 端口无法访问）；现改用 `Value` + `rmempty=false/forcewrite=true` 持久化开关，并依赖 procd `procd_add_reload_trigger` 在 uci apply 后自动 reload 应用重定向，切换“作为 dnsmasq 上游服务器”会自动写入 `127.0.0.1#端口` 并设置 `noresolv=1`。
+- **AdGuardHome 内置版本**：`vendor/adguardhome`（核心同步上游最新 1.0.3，构建前自动将官方 Go 升级至 1.27.5）与 `vendor/luci-app-adguardhome`（kenzok8 面板）随仓库一起维护，避免上游升级引入 ACL 冲突；已修复重定向保存后不生效的根因——自定义开关模板 `enable_switch.htm` 只输出 `cbid.*` 隐藏域、缺少标准 `Flag` 依赖的 `cbi.cbe.*` 存在标记，保存基础设置时 `Flag.parse` 会删除 UCI 的 `enabled` 选项，导致服务被停用（显示“未重定向”、dnsmasq 未写入 `127.0.0.1#端口`、Web 3000 端口无法访问）；现改用 `Value` + `rmempty=false/forcewrite=true` 持久化开关，并依赖 procd `procd_add_reload_trigger` 在 uci apply 后自动 reload 应用重定向，切换“作为 dnsmasq 上游服务器”会自动写入 `127.0.0.1#端口` 并设置 `noresolv=1`。
 - **SmartDNS 状态修复**：上游 `smartdns.js` 将 `Promise.all([getServiceStatus()])` 的数组结果直接当布尔值判断（数组恒为真），导致未启用也显示 RUNNING；已在构建时修补为直接返回布尔值并加数组兼容兜底。
 - **默认配置精简**：[scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh) 负责移除 Design 主题、KMS、FTP、IP/MAC 绑定、Bootstrap 主题、DDNS 默认包及 LuCI 集合对 Bootstrap 的依赖，精简 mwan3 默认配置，并设置 SmartDNS 默认不自动代替 DNSMasq、LAN/WAN IPv6 与网关跃点、防火墙 FullCone NAT 与 TCP CCA=BBR、系统默认 BBR。
 - **AdGuardHome 默认拦截清单**：[AdGuardHome.yaml](vendor/luci-app-adguardhome/root/etc/AdGuardHome.yaml) 与 [AdGuardHome_template.yaml](vendor/luci-app-adguardhome/root/usr/share/AdGuardHome/AdGuardHome_template.yaml) 已删除原有全部拦截清单，仅保留 3 个推荐清单：`anti-ad.net/adguard.txt`、海哥的清单（`2771936993/HG/main/hg1.txt`）、刘淳的拦截清单（`GXLCLC/Ad-blocking-list/main/adlist`）。

@@ -15,6 +15,8 @@ TZ_NAME="${TZ_NAME:-Asia/Shanghai}"       # 时区名称
 TZ_CODE="${TZ_CODE:-CST-8}"               # 时区代码
 DEFAULT_THEME="${DEFAULT_THEME:-argon}"   # 默认 LuCI 主题（Argon）
 DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"     # 默认 LuCI 语言（简体中文）
+BUILD_OWNER="${BUILD_OWNER:-GXLCLC}"      # 构建者 GitHub 用户名（写入固件元数据与横幅）
+BUILD_TIME="$(date '+%Y-%m-%d %H:%M:%S %Z')"  # 构建时间（工作流 TZ=Asia/Shanghai）
 
 # ---------------------- 1. 网络 / 主机名 / 时区 --------------------------------
 step "写入默认后台 IP、主机名与时区（源码 config_generate）"
@@ -97,7 +99,26 @@ print("firewall tcpcca patched")
 PY
     grep -qE '^[[:space:]]*option[[:space:]]+tcpcca[[:space:]]+bbr[[:space:]]*$' "${FIREWALL_CFG}" \
         || warn "未能写入 ${FIREWALL_CFG} 的 tcpcca=bbr（将由首启 uci-defaults 兜底）"
-    log "已设置防火墙默认启用 FullCone NAT、TCP CCA=BBR：${FIREWALL_CFG}"
+    # 防火墙默认策略：输入 / 出站 / 转发全部设为 ACCEPT
+    python3 - "${FIREWALL_CFG}" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+m = re.search(r"(?ms)^(config[ \t]+defaults[ \t]*\n)(.*?)(?=^config[ \t]|\Z)", text)
+if m:
+    block = m.group(2)
+    for opt in ("input", "output", "forward"):
+        block = re.sub(
+            rf"(?m)^([ \t]*option[ \t]+{opt}[ \t]+)\S+",
+            r"\1ACCEPT",
+            block,
+        )
+    text = text[:m.start(2)] + block + text[m.end(2):]
+    open(path, "w", encoding="utf-8").write(text)
+print("firewall defaults input/output/forward -> ACCEPT")
+PY
+    log "已设置防火墙默认启用 FullCone NAT、TCP CCA=BBR、输入/出站/转发=ACCEPT：${FIREWALL_CFG}"
 else
     warn "未找到 ${FIREWALL_CFG}，将由首启 uci-defaults 设置 firewall.@defaults[0].fullcone='1' 兜底"
 fi
@@ -110,6 +131,66 @@ net.core.default_qdisc=fq
 net.ipv4.tcp_congestion_control=bbr
 EOF
 log "已写入默认 BBR sysctl 配置：/etc/sysctl.d/99-custom-bbr.conf"
+
+# ---------------------- 1c. 写入构建者 GitHub 名称与构建时间 ---------------------
+step "写入固件构建信息：GitHub 用户 ${BUILD_OWNER} · 构建时间 ${BUILD_TIME}"
+OR_FILE="package/base-files/files/etc/openwrt_release"
+if [[ -f "${OR_FILE}" ]]; then
+    python3 - "${OR_FILE}" "${BUILD_OWNER}" "${BUILD_TIME}" <<'PY'
+import re, sys
+
+path, owner, btime = sys.argv[1:4]
+text = open(path, "r", encoding="utf-8").read()
+for key, val in (("DISTRIB_BUILD_OWNER", owner), ("DISTRIB_BUILD_TIME", btime)):
+    text = re.sub(rf"(?m)^{key}=.*\n?", "", text)
+    if not text.endswith("\n"):
+        text += "\n"
+    text += f"{key}='{val}'\n"
+open(path, "w", encoding="utf-8").write(text)
+PY
+    log "已写入 ${OR_FILE}：DISTRIB_BUILD_OWNER / DISTRIB_BUILD_TIME"
+else
+    warn "未找到 ${OR_FILE}，跳过固件版本信息写入"
+fi
+
+BANNER_FILE="package/base-files/files/etc/banner"
+if [[ -f "${BANNER_FILE}" ]]; then
+    if ! grep -q "Build by ${BUILD_OWNER}" "${BANNER_FILE}"; then
+        printf '\n  Build by %s | Build time: %s\n' "${BUILD_OWNER}" "${BUILD_TIME}" >> "${BANNER_FILE}"
+    fi
+    log "已写入登录横幅构建信息：${BANNER_FILE}"
+else
+    warn "未找到 ${BANNER_FILE}，跳过登录横幅构建信息"
+fi
+
+# 修补 default-settings 首启脚本：保留构建者/构建时间，避免覆盖 DISTRIB_DESCRIPTION
+DS_SCRIPT="package/lean/default-settings/files/zzz-default-settings"
+if [[ -f "${DS_SCRIPT}" ]]; then
+    python3 - "${DS_SCRIPT}" "${BUILD_OWNER}" "${BUILD_TIME}" <<'PY'
+import re, sys
+
+path, owner, btime = sys.argv[1:4]
+text = open(path, "r", encoding="utf-8").read()
+desc = (
+    f'echo "DISTRIB_DESCRIPTION=\'LEDE by {owner} (Build: {btime})\'" >> /etc/openwrt_release\n'
+    f"sed -i '/DISTRIB_BUILD_OWNER/d' /etc/openwrt_release\n"
+    f'echo "DISTRIB_BUILD_OWNER=\'{owner}\'" >> /etc/openwrt_release\n'
+    f"sed -i '/DISTRIB_BUILD_TIME/d' /etc/openwrt_release\n"
+    f'echo "DISTRIB_BUILD_TIME=\'{btime}\'" >> /etc/openwrt_release\n'
+    f"sed -i '/BUILD_OWNER=/d' /usr/lib/os-release\n"
+    f"echo 'BUILD_OWNER=\"{owner}\"' >> /usr/lib/os-release\n"
+    f"sed -i '/BUILD_TIME=/d' /usr/lib/os-release\n"
+    f"echo 'BUILD_TIME=\"{btime}\"' >> /usr/lib/os-release"
+)
+new, n = re.subn(r'(?m)^echo "DISTRIB_DESCRIPTION=.*$', lambda _m: desc, text, count=1)
+if n != 1:
+    raise SystemExit("未在 default-settings 中找到 DISTRIB_DESCRIPTION 写入行")
+open(path, "w", encoding="utf-8").write(new)
+PY
+    log "已修补首启脚本构建信息：${DS_SCRIPT}"
+else
+    warn "未找到 ${DS_SCRIPT}，跳过首启脚本构建信息修补"
+fi
 
 # ---------------------- 2. 默认 root 密码 --------------------------------------
 step "写入默认 root 密码（替换源码 etc/shadow）"
@@ -182,6 +263,12 @@ uci -q delete network.lan.ip6assign 2>/dev/null || true
 if uci -q get network.wan >/dev/null 2>&1; then
     uci -q set network.wan.metric='1'
 fi
+
+# WAN6：不勾选 IPv6 源路由、不勾选委派 IPv6 前缀
+if uci -q get network.wan6 >/dev/null 2>&1; then
+    uci -q set network.wan6.sourcefilter='0'
+    uci -q set network.wan6.delegate='0'
+fi
 uci -q commit network
 
 # LAN IPv6 设置：RA 服务 / DHCPv6 服务 / NDP 代理全部为 relay（中继模式）
@@ -192,10 +279,26 @@ if uci -q get dhcp.lan >/dev/null 2>&1; then
     uci -q commit dhcp
 fi
 
-# 防火墙默认启用 FullCone NAT，TCP 拥塞控制算法默认 BBR
+# WAN6 DHCP 服务器 → IPv6 设置：勾选“指定的主接口”（master=1）
+if uci -q get network.wan6 >/dev/null 2>&1; then
+    if uci -q get dhcp.wan6 >/dev/null 2>&1; then
+        uci -q set dhcp.wan6.interface='wan6'
+    else
+        uci -q set dhcp.wan6=dhcp
+        uci -q set dhcp.wan6.interface='wan6'
+        uci -q set dhcp.wan6.ignore='1'
+    fi
+    uci -q set dhcp.wan6.master='1'
+    uci -q commit dhcp
+fi
+
+# 防火墙默认启用 FullCone NAT，TCP 拥塞控制算法默认 BBR，输入/出站/转发全部 ACCEPT
 if uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
     uci -q set firewall.@defaults[0].fullcone='1'
     uci -q set firewall.@defaults[0].tcpcca='bbr'
+    uci -q set firewall.@defaults[0].input='ACCEPT'
+    uci -q set firewall.@defaults[0].output='ACCEPT'
+    uci -q set firewall.@defaults[0].forward='ACCEPT'
     uci -q commit firewall
 fi
 
@@ -355,6 +458,7 @@ fi
 log "主机名：${FW_HOSTNAME}"
 log "时区：${TZ_NAME}（${TZ_CODE}）"
 log "主题：${DEFAULT_THEME} / 语言：${DEFAULT_LANG}"
-log "网络默认：LAN 不委派 IPv6 前缀 / 禁用 IPv6 前缀分配长度 / RA+DHCPv6+NDP=relay；WAN 网关跃点=1"
-log "防火墙默认：FullCone NAT 启用 / TCP CCA=BBR；系统默认 TCP 拥塞控制=BBR"
+log "构建信息：GitHub 用户=${BUILD_OWNER} / 构建时间=${BUILD_TIME}"
+log "网络默认：LAN 不委派 IPv6 前缀 / 禁用 IPv6 前缀分配长度 / RA+DHCPv6+NDP=relay；WAN 网关跃点=1；WAN6 不勾选源路由与委派前缀 / DHCP 主接口=wan6"
+log "防火墙默认：FullCone NAT 启用 / TCP CCA=BBR / 输入+出站+转发=ACCEPT；系统默认 TCP 拥塞控制=BBR"
 log "AdGuardHome 默认拦截清单：仅保留 GXLCLC/Ad-blocking-list 推荐的 3 个清单"
