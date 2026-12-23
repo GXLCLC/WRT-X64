@@ -136,3 +136,79 @@ if grep -rniE 'sfe_flow|shortcut-fe|fast-classifier|load_sfe|unload_sfe' \
     die "Turbo ACC 中仍残留 SFE / Shortcut-FE 内容，不符合仅保留流量分载/全锥形 NAT/BBR 的要求"
 fi
 log "Turbo ACC 精简完成：仅保留流量分载、全锥形 NAT、BBR"
+
+# ---------------------- 5. 修复 Linux 6.18 软件流量分载绕过 br-lan 出向钩子 ----
+# 背景：Linux 6.18.69 的 flowtable 快路径（commit b5964aac51e0
+# "netfilter: flowtable: consolidate xmit path"）在 FLOW_OFFLOAD_XMIT_NEIGH
+# 下改为按 flow tuple 的 out.ifindex 发送；而 nft_dev_forward_path() 在检查
+# “转发路径设备是否属于 flowtable”之前，就已经把 out.ifindex 填成了
+# dev_fill_forward_path() 解析出的桥端口。fw4 软件分载的设备列表是
+# {br-lan, wan}（不含桥端口），校验失败后路由保持 NEIGH，但 out.ifindex 仍是
+# 桥端口，下载快路径报文被 dev_queue_xmit(桥端口) 直接发出，绕过 br-lan 的
+# TCX/clsact egress 钩子，导致只挂在 br-lan 上的 Bandix 系统性漏计下载流量。
+# 修复：校验失败时回退 dst->dev（即 br-lan），与旧内核 neigh_xmit() 行为一致。
+step "注入 Linux 6.18 flowtable 桥接出向修复补丁（避免软件流量分载绕过 br-lan）"
+X86_KVER_PATCHVER="$(awk -F':=' '/^[[:space:]]*KERNEL_PATCHVER[[:space:]]*:=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' target/linux/x86/Makefile 2>/dev/null || true)"
+if [[ "${X86_KVER_PATCHVER}" == "6.18" ]]; then
+    X86_PATCH_DIR="target/linux/x86/patches-6.18"
+    LEDE_FT_PATCH="target/linux/generic/pending-6.18/699-netfilter-flowtable-set-out-ifindex-when-the-forward.patch"
+    if [[ ! -f "${LEDE_FT_PATCH}" ]]; then
+        warn "未找到 ${LEDE_FT_PATCH}，跳过 flowtable 桥接出向补丁（请确认 LEDE 6.18 内核是否已自行修复）"
+    elif ! grep -q 'route->tuple\[dir\]\.out\.ifindex = info\.outdev->ifindex;' "${LEDE_FT_PATCH}" \
+         || ! grep -q 'nft_flowtable_find_dev(info\.indev, ft)' "${LEDE_FT_PATCH}"; then
+        die "LEDE 6.18 flowtable 补丁（699）内容已变化，请重新核对 Bandix 出向修复补丁"
+    else
+        mkdir -p "${X86_PATCH_DIR}"
+        cat > "${X86_PATCH_DIR}/104-netfilter-flowtable-keep-route-dev-on-neigh-xmit.patch" <<'EOF'
+From: GXLCLC <GXLCLC@users.noreply.github.com>
+Subject: [PATCH] netfilter: flowtable: keep dst device when forward path is not offloaded
+
+Linux 6.18.x switched the FLOW_OFFLOAD_XMIT_NEIGH fast path to transmit
+on the interface index stored in the flow tuple (commit b5964aac51e0,
+"netfilter: flowtable: consolidate xmit path"). nft_dev_forward_path()
+stores info.outdev (the bridge port resolved by dev_fill_forward_path())
+into route->tuple[dir].out.ifindex before checking whether the resolved
+forward-path device is part of the flowtable.
+
+With the default fw4 software offload setup the flowtable only hooks the
+bridge device (br-lan) and the WAN device, so the bridge port is not in
+the flowtable device list and the check fails. The route therefore stays
+FLOW_OFFLOAD_XMIT_NEIGH, but out.ifindex already points at the bridge
+port, and the fast path calls dev_queue_xmit() on the bridge port
+directly. Offloaded download packets thus bypass the br-lan egress hook
+(TCX/clsact), so eBPF traffic monitors attached to br-lan such as Bandix
+systematically miss them.
+
+Fall back to dst->dev (the route device, i.e. br-lan) when the flowtable
+does not accept the discovered forward path. This matches the old
+neigh_xmit() behaviour that transmitted through the route device and
+keeps the bridge egress hook in the path.
+
+--- a/net/netfilter/nf_flow_table_path.c
++++ b/net/netfilter/nf_flow_table_path.c
+@@ -204,14 +204,16 @@ static void nft_dev_forward_path(struct nf_flow_route *route,
+ 	if (nft_dev_fill_forward_path(route, dst, ct, dir, ha, &stack) >= 0)
+ 		nft_dev_path_info(&stack, &info, ha, &ft->data);
+ 
++	if (!info.indev || !nft_flowtable_find_dev(info.indev, ft)) {
++		route->tuple[dir].out.ifindex = dst->dev->ifindex;
++		return;
++	}
++
+ 	if (info.outdev)
+ 		route->tuple[dir].out.ifindex = info.outdev->ifindex;
+ 	else
+ 		route->tuple[dir].out.ifindex = dst->dev->ifindex;
+ 
+-	if (!info.indev || !nft_flowtable_find_dev(info.indev, ft))
+-		return;
+-
+ 	route->tuple[!dir].in.ifindex = info.indev->ifindex;
+ 	for (i = 0; i < info.num_encaps; i++) {
+ 		route->tuple[!dir].in.encap[i].id = info.encap[i].id;
+EOF
+        log "已写入 ${X86_PATCH_DIR}/104-netfilter-flowtable-keep-route-dev-on-neigh-xmit.patch"
+    fi
+else
+    log "当前 x86 内核补丁版本为 ${X86_KVER_PATCHVER:-未知}（非 6.18），跳过 flowtable 桥接出向补丁"
+fi
