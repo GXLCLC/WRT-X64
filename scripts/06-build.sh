@@ -18,7 +18,8 @@ step "预下载依赖源码包（配合 DL 缓存加速编译）"
 # 下载阶段允许个别无关包失败；真正缺失的必需包会在严格编译阶段直接暴露并终止
 make download -j"${JOBS}" V=s > "${LOG}" 2>&1 || warn "部分源码包下载失败（编译阶段将严格校验必需包）"
 # 清理明显不完整的下载残留，再补拉一次
-find dl -type f -size -1024c -print -delete 2>/dev/null | sed 's/^/  清理不完整下载：/' || true
+# 仅处理 dl 顶层归档文件，禁止递归清理 dl/go-mod-cache、dl/cargo 等解压后的目录
+find dl -maxdepth 1 -type f -size -1024c -print -delete 2>/dev/null | sed 's/^/  清理不完整下载：/' || true
 make download -j"${JOBS}" V=s >> "${LOG}" 2>&1 || true
 
 # ---------------------- 严格编译 -----------------------------------------------
