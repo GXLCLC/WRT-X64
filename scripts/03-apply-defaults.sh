@@ -261,6 +261,12 @@ uci -q set luci.main.lang='${DEFAULT_LANG}'
 uci -q set luci.main.mediaurlbase='/luci-static/${DEFAULT_THEME}'
 uci -q commit luci
 
+# Argon 主题：壁纸来源默认设置为 Bing（30_luci-theme-argon 先执行，确保 global 节已存在）
+if uci -q get argon.@global[0] >/dev/null 2>&1; then
+    uci -q set argon.@global[0].online_wallpaper='bing'
+    uci -q commit argon
+fi
+
 # LAN：默认不委派 IPv6 前缀、禁用 IPv6 前缀分配长度
 uci -q set network.lan.ipaddr='${LAN_IP}'
 uci -q set network.lan.netmask='255.255.255.0'
@@ -287,7 +293,8 @@ if uci -q get dhcp.lan >/dev/null 2>&1; then
     uci -q commit dhcp
 fi
 
-# WAN6 DHCP 服务器 → IPv6 设置：勾选“指定的主接口”（master=1）
+# WAN6 DHCP 服务器 → IPv6 设置：勾选“指定的主接口”（master=1），
+# 且 RA / DHCPv6 / NDP 必须为 relay，odhcpd 才会把 wan6 识别为有效上游主接口
 if uci -q get network.wan6 >/dev/null 2>&1; then
     if uci -q get dhcp.wan6 >/dev/null 2>&1; then
         uci -q set dhcp.wan6.interface='wan6'
@@ -297,6 +304,9 @@ if uci -q get network.wan6 >/dev/null 2>&1; then
         uci -q set dhcp.wan6.ignore='1'
     fi
     uci -q set dhcp.wan6.master='1'
+    uci -q set dhcp.wan6.ra='relay'
+    uci -q set dhcp.wan6.dhcpv6='relay'
+    uci -q set dhcp.wan6.ndp='relay'
     uci -q commit dhcp
 fi
 
@@ -345,7 +355,7 @@ sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1
 exit 0
 EOF
 chmod +x package/base-files/files/etc/uci-defaults/99-custom-defaults
-log "已生成首启默认设置脚本：/etc/uci-defaults/99-custom-defaults（含 IPv6/防火墙/BBR/SmartDNS 默认项）"
+log "已生成首启默认设置脚本：/etc/uci-defaults/99-custom-defaults（含 IPv6/防火墙/BBR/SmartDNS/Argon 默认项）"
 
 # ---------------------- 3b. 修复 SmartDNS 状态显示误判 -------------------------
 step "修复 luci-app-smartdns 状态轮询 Bug（Promise.all 返回数组恒为真，导致未启用也显示运行中）"
@@ -424,6 +434,68 @@ PY
 else
     warn "未找到 ${SD_JS}，跳过 SmartDNS 表格与默认端口修复"
 fi
+
+# ---------------------- 3c. Argon 登录页品牌样式与默认壁纸 ---------------------
+step "统一 Argon 登录页品牌样式（与侧栏 TypoGraphica 字标一致）并将默认壁纸来源设为 Bing"
+ARGON_DIR="package/custom/luci-theme-argon"
+ARGON_CSS="${ARGON_DIR}/htdocs/luci-static/argon/css/base.css"
+ARGON_CFG="${ARGON_DIR}/root/etc/config/argon"
+[[ -f "${ARGON_CSS}" ]] || die "未找到 Argon 样式文件：${ARGON_CSS}（请确认步骤二已拉取 luci-theme-argon）"
+[[ -f "${ARGON_CFG}" ]] || die "未找到 Argon 默认配置文件：${ARGON_CFG}（请确认步骤二已拉取 luci-theme-argon）"
+
+python3 - "${ARGON_CSS}" "${ARGON_CFG}" <<'PY'
+import re, sys
+
+css_path, cfg_path = sys.argv[1:3]
+
+# 1) 登录页品牌：隐藏圆角方形图标，文字改用侧栏同一 TypoGraphica 字体与字号（1.8rem）
+css = open(css_path, "r", encoding="utf-8").read()
+marker = "/* custom: unify login brand with sidebar brand */"
+if marker not in css:
+    css, n_var = re.subn(
+        r"--login-brand-font:\s*var\(--font-family-sans-serif\)",
+        "--login-brand-font: var(--font-family-brand)",
+        css,
+    )
+    css = css.rstrip() + "\n\n" + marker + """
+.login-page .login-form .brand {
+\tjustify-content: center;
+\tgap: 0;
+\ttext-align: center;
+}
+.login-page .login-form .brand .icon {
+\tdisplay: none;
+}
+.login-page .login-form .brand .brand-text {
+\tfont-family: var(--font-family-brand);
+\tfont-size: 1.8rem;
+\tfont-weight: normal;
+}
+"""
+    open(css_path, "w", encoding="utf-8").write(css)
+    print("argon login brand css patched; login-brand-font vars:", n_var)
+else:
+    print("argon login brand css already patched")
+
+# 2) 包默认配置：壁纸来源设为 bing
+cfg = open(cfg_path, "r", encoding="utf-8").read()
+cfg, n_wp = re.subn(
+    r"(?m)^([ \t]*option[ \t]+online_wallpaper[ \t]+)'none'",
+    r"\1'bing'",
+    cfg,
+)
+open(cfg_path, "w", encoding="utf-8").write(cfg)
+print("argon default online_wallpaper patched:", n_wp)
+PY
+
+grep -q "custom: unify login brand with sidebar brand" "${ARGON_CSS}" \
+    || die "Argon 登录页品牌样式补丁未生效：${ARGON_CSS}"
+if grep -q -- "--login-brand-font: var(--font-family-sans-serif)" "${ARGON_CSS}"; then
+    die "Argon 登录页品牌字体变量仍为 sans-serif，补丁未生效：${ARGON_CSS}"
+fi
+grep -qE "^[[:space:]]*option[[:space:]]+online_wallpaper[[:space:]]+'bing'" "${ARGON_CFG}" \
+    || die "Argon 默认壁纸来源未设置为 bing：${ARGON_CFG}"
+log "已统一 Argon 登录页品牌样式（TypoGraphica / 1.8rem / 隐藏图标），默认壁纸来源=Bing"
 
 # ---------------------- 4. 移除官方默认包中不需要的组件 ------------------------
 step "从官方默认包清单移除 Design 主题 / KMS / FTP / IP-MAC 绑定 / Bootstrap 主题 / DDNS"
@@ -535,6 +607,7 @@ log "主机名：${FW_HOSTNAME}"
 log "时区：${TZ_NAME}（${TZ_CODE}）"
 log "主题：${DEFAULT_THEME} / 语言：${DEFAULT_LANG}"
 log "构建信息：GitHub 用户=${BUILD_OWNER} / 构建时间=${BUILD_TIME}"
-log "网络默认：LAN 不委派 IPv6 前缀 / 禁用 IPv6 前缀分配长度 / RA+DHCPv6+NDP=relay；WAN 网关跃点=1；WAN6 不勾选源路由与委派前缀 / DHCP 主接口=wan6"
+log "网络默认：LAN 不委派 IPv6 前缀 / 禁用 IPv6 前缀分配长度 / RA+DHCPv6+NDP=relay；WAN 网关跃点=1；WAN6 不勾选源路由与委派前缀 / DHCP 主接口=wan6 且 RA+DHCPv6+NDP=relay"
+log "主题默认：Argon 登录页品牌与侧栏一致（TypoGraphica / 1.8rem），壁纸来源=Bing"
 log "防火墙默认：FullCone NAT 启用 / TCP CCA=BBR / 输入+出站+转发=ACCEPT；系统默认 TCP 拥塞控制=BBR"
 log "AdGuardHome 默认拦截清单：仅保留 GXLCLC/Ad-blocking-list 推荐的 3 个清单"

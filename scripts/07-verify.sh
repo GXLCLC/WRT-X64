@@ -235,7 +235,7 @@ COMMIT="$(git -C "${OPENWRT_ROOT}" rev-parse --short HEAD 2>/dev/null || echo un
     echo
     echo "**核心程序 / 服务**"
     echo
-    for svc in smartdns ddnsto adguardhome appfilter mwan3 bandix easytier wol etherwake wakeonlan \
+    for svc in smartdns smartdns-ui ddnsto adguardhome appfilter mwan3 bandix easytier wol etherwake wakeonlan \
                miniupnpd-nftables miniupnpd-iptables ttyd nlbwmon; do
         if grep -Fqx "${svc}" <<< "${MANIFEST_PKGS}"; then
             echo "- ${svc}"
@@ -246,9 +246,9 @@ COMMIT="$(git -C "${OPENWRT_ROOT}" rev-parse --short HEAD 2>/dev/null || echo un
     echo "- Turbo ACC 仅保留：流量分载、全锥形 NAT、BBR；已移除 SFE / Shortcut-FE。"
     echo "- 仅上传 squashfs 格式的 combined img.gz（BIOS/UEFI），其余产物全部过滤。"
     echo "- 已按要求移除 Design 主题、KMS 服务器、FTP 服务器、IP/MAC 绑定、Bootstrap 主题、DDNS；MultiWAN 默认仅保留规则。"
-    echo "- 默认配置：LAN 不委派 IPv6 前缀且禁用 IPv6 前缀分配长度，RA/DHCPv6/NDP 均为中继模式；WAN 网关跃点为 1；WAN6 不勾选 IPv6 源路由与委派 IPv6 前缀，DHCP 服务器 IPv6 设置勾选指定主接口；防火墙默认启用 FullCone NAT、TCP CCA 默认 BBR、输入/出站/转发全部 ACCEPT；WOL 已预装后端 etherwake / wol / wakeonlan。"
+    echo "- 默认配置：LAN 不委派 IPv6 前缀且禁用 IPv6 前缀分配长度，RA/DHCPv6/NDP 均为中继模式；WAN 网关跃点为 1；WAN6 不勾选 IPv6 源路由与委派 IPv6 前缀，DHCP 服务器 IPv6 设置勾选指定主接口且 RA/DHCPv6/NDP 均为中继模式；防火墙默认启用 FullCone NAT、TCP CCA 默认 BBR、输入/出站/转发全部 ACCEPT；WOL 已预装后端 etherwake / wol / wakeonlan。"
     echo "- 固件元数据与登录横幅已写入构建者 GitHub 名称与构建时间（概览页固件版本同步显示作者与构建时间）。"
-    echo "- Argon 主题已同步上游 3.2.3（配置页已内置）；SmartDNS 默认本地端口 6053，预置阿里/腾讯/114/Cloudflare 四个 UDP 上游。"
+    echo "- Argon 主题已同步上游 3.2.3（配置页已内置）：登录页品牌样式与侧栏字标一致（TypoGraphica / 1.8rem / 隐藏圆角图标），壁纸来源默认 Bing；SmartDNS 默认本地端口 6053，预置阿里/腾讯/114/Cloudflare 四个 UDP 上游，并预装 smartdns-ui 仪表盘。"
     echo "- AdGuardHome 默认仅预置 GXLCLC/Ad-blocking-list 推荐的 3 个拦截清单。"
     echo "- 默认密码为空，公网使用请首次登录后立即设置密码。"
 } > release-notes.md

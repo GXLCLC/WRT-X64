@@ -428,6 +428,8 @@ grep -qE 'KernelPackage/tcp-bbr' package/kernel/linux/modules/netsupport.mk \
     || die "缺少 feeds/packages/lang/rust/rust-values.mk（Bandix 后端 Makefile 依赖该映射文件）。"
 [[ -n "$(find -L package/custom -maxdepth 6 -type f -path '*/luci-app-bandix/Makefile' 2>/dev/null)" ]] \
     || die "未找到 luci-app-bandix/Makefile，Bandix 前端插件目录不完整。"
+grep -q 'define Package/smartdns-ui' feeds/packages/net/smartdns/Makefile 2>/dev/null \
+    || die "缺少 smartdns-ui 包定义：feeds/packages/net/smartdns/Makefile 未提供 Package/smartdns-ui。"
 
 log "全部第三方插件拉取完成，集成路径：package/custom/"
 log "依赖可用性前置校验通过"

@@ -170,6 +170,15 @@ if [[ "${#MISSING[@]}" -gt 0 ]]; then
     die "配置校验未通过，终止编译。"
 fi
 
+step "校验 SmartDNS-UI 构建依赖（使用官方预编译 Node 主机二进制）"
+if grep -Fqx "CONFIG_PACKAGE_smartdns-ui=y" .config; then
+    grep -Fqx "CONFIG_NODEJS_24=y" .config \
+        || die "已启用 smartdns-ui，但未选择 Node.js 24（CONFIG_NODEJS_24=y），将从源码编译 Node 主机工具，不符合预期。"
+    grep -Fqx "CONFIG_NODEJS_HOST_BIN=y" .config \
+        || die "已启用 smartdns-ui，但 CONFIG_NODEJS_HOST_BIN 未生效，npm 前端构建将依赖源码编译的 Node，不符合预期。"
+    log "smartdns-ui 主机构建依赖校验通过：Node.js 24 官方预编译二进制"
+fi
+
 step "校验目标平台与镜像格式"
 grep -Fqx "CONFIG_TARGET_x86=y" .config                         || die "目标平台不是 x86"
 grep -Fqx "CONFIG_TARGET_x86_64=y" .config                      || die "目标子架构不是 x86_64"
