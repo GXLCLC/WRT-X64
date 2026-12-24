@@ -187,6 +187,23 @@ for k in kmod-oaf kmod-tcp-bbr kmod-igb kmod-r8169 kmod-usb-storage kmod-usb-net
 done
 log "关键内核模块齐全：kmod-oaf / kmod-tcp-bbr / kmod-igb / kmod-r8169 / kmod-usb-storage / kmod-usb-net-rtl8152"
 
+# 校验 odhcp6c 已升级为上游 master（2026-12-11），避免遗留 2021 版导致仅 RA 上游的 RA 饥饿
+ODHCP6C_PKG="$(find "${BIN_DIR}" bin/packages -type f \
+    \( -name 'odhcp6c_*.ipk' -o -name 'odhcp6c-*.ipk' -o -name 'odhcp6c_*.apk' -o -name 'odhcp6c-*.apk' \) \
+    2>/dev/null | head -n 1 || true)"
+[[ -n "${ODHCP6C_PKG}" ]] \
+    || die "未找到 odhcp6c 包（${BIN_DIR}/packages 或 bin/packages），无法确认 odhcp6c 升级是否生效"
+ODHCP6C_BASE="$(basename "${ODHCP6C_PKG}")"
+if [[ "${ODHCP6C_BASE}" == *2021-01-09* || "${ODHCP6C_BASE}" == *53f07e9* ]]; then
+    die "odhcp6c 仍为旧版本 2021-01-09（53f07e9），未升级至上游 master：${ODHCP6C_PKG}
+  修复建议：确认 scripts/03-apply-defaults.sh 的 odhcp6c 升级步骤已执行，并清理该包编译产物后重新完整编译。"
+fi
+[[ "${ODHCP6C_BASE}" == *2026-12-11* ]] \
+    || die "odhcp6c 包版本不符合预期（应包含 2026-12-11）：${ODHCP6C_BASE}"
+log "odhcp6c 已升级校验通过：${ODHCP6C_BASE}"
+grep -qE '^odhcp6c ' "${BIN_DIR}"/*.manifest 2>/dev/null \
+    || warn "固件 manifest 中未找到 odhcp6c 条目（请检查默认包清单）"
+
 # ---------------------- 3. 生成 Release 说明 -----------------------------------
 step "校验 6：生成 Release 说明（内核版本 / 固件版本 / 纯净插件清单）"
 MANIFEST="$(find "${BIN_DIR}" -maxdepth 1 -type f -name '*.manifest' 2>/dev/null | head -n 1)"
@@ -246,7 +263,7 @@ COMMIT="$(git -C "${OPENWRT_ROOT}" rev-parse --short HEAD 2>/dev/null || echo un
     echo "- Turbo ACC 仅保留：流量分载、全锥形 NAT、BBR；已移除 SFE / Shortcut-FE。"
     echo "- 仅上传 squashfs 格式的 combined img.gz（BIOS/UEFI），其余产物全部过滤。"
     echo "- 已按要求移除 Design 主题、KMS 服务器、FTP 服务器、IP/MAC 绑定、Bootstrap 主题、DDNS；MultiWAN 默认仅保留规则。"
-    echo "- 默认配置：LAN 不委派 IPv6 前缀且禁用 IPv6 前缀分配长度，RA/NDP 为中继模式、DHCPv6 关闭并移除 ra_flags；WAN 网关跃点为 1，WAN 接口（X86 默认 eth1）持久开启 accept_ra=2（sysctl.d 90 + iface hotplug + 首启兜底）；WAN6 默认 proto='none'、sourcefilter='0'、delegate='1'（面向仅发 RA/SLAAC 的上游；若上游提供 DHCPv6-PD 可改回 dhcpv6），DHCP 服务器 IPv6 设置勾选指定主接口（dhcp.wan6: ignore=1 / master=1 / ra+dhcpv6+ndp=relay）；防火墙默认启用 FullCone NAT、TCP CCA 默认 BBR、输入/出站/转发全部 ACCEPT；WOL 已预装后端 etherwake / wol / wakeonlan。"
+    echo "- 默认配置：LAN 不委派 IPv6 前缀且禁用 IPv6 前缀分配长度，RA/NDP 为中继模式、DHCPv6 关闭并移除 ra_flags；WAN 网关跃点为 1，WAN 接口（X86 默认 eth1）持久开启 accept_ra=2（sysctl.d 90 + iface hotplug + 首启兜底）；WAN6 保持 proto='dhcpv6' 并写入 reqaddress='try' / reqprefix='auto' / sourcefilter='0' / delegate='1'，并已将 odhcp6c 由 2021-01-09 升级至上游 master 2026-12-11（非阻塞 poll 主循环，修复仅 RA 上游时 RA 饥饿导致 wan6 pending / 中继不生效），DHCP 服务器 IPv6 设置勾选指定主接口（dhcp.wan6: ignore=1 / master=1 / ra+dhcpv6+ndp=relay）；防火墙默认启用 FullCone NAT、TCP CCA 默认 BBR、输入/出站/转发全部 ACCEPT；WOL 已预装后端 etherwake / wol / wakeonlan。"
     echo "- 固件元数据与登录横幅已写入构建者 GitHub 名称与构建时间（概览页固件版本同步显示作者与构建时间）。"
     echo "- Argon 主题已同步上游 3.2.3（配置页已内置）：登录页品牌样式与侧栏字标一致（TypoGraphica / 1.8rem / 隐藏圆角图标），壁纸来源默认 Bing；SmartDNS 默认本地端口 6053，预置阿里/腾讯/114/Cloudflare 四个 UDP 上游，并预装 smartdns-ui 仪表盘。"
     echo "- AdGuardHome 默认仅预置 GXLCLC/Ad-blocking-list 推荐的 3 个拦截清单。"

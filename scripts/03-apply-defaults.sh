@@ -59,17 +59,27 @@ else
     log "已移除 config_generate 中默认的 ip6assign='60'"
 fi
 
-# config_generate 默认生成的 wan6 为纯 DHCPv6 客户端；面向“上游只发 RA/SLAAC”的环境，
-# 默认改为 proto='none'（保留 device），并写入 sourcefilter='0'、delegate='1'。
-# 若上游提供 DHCPv6-PD，可在 UCI 中将 network.wan6.proto 改回 'dhcpv6'。
+# config_generate 默认生成的 wan6 为纯 DHCPv6 客户端。保持 proto='dhcpv6'（由 odhcp6c 处理
+# 上游 RA/SLAAC 并驱动 netifd 状态），并写入 reqaddress='try'（无 DHCPv6 服务器时回退
+# SLAAC）、reqprefix='auto'、sourcefilter='0'、delegate='1'；配合下文升级的 odhcp6c
+# （非阻塞 poll 主循环，RA 可即时处理并触发 ra-updated）。
 python3 - "${CFG_GEN}" <<'PY'
 import re, sys
 
 path = sys.argv[1]
 text = open(path, "r", encoding="utf-8").read()
+# 先移除已有 key 行，保证重复执行幂等
+for key in ("reqaddress", "reqprefix", "sourcefilter", "delegate"):
+    text = re.sub(
+        r"(?m)^[ \t]*set network\.\$\{1\}6\." + key + r"='[^']*'[ \t]*\n",
+        "",
+        text,
+    )
 new, count = re.subn(
     r"(?m)^([ \t]*)set network\.\$\{1\}6\.proto='dhcpv6'[ \t]*$",
-    r"\1set network.${1}6.proto='none'\n"
+    r"\1set network.${1}6.proto='dhcpv6'\n"
+    r"\1set network.${1}6.reqaddress='try'\n"
+    r"\1set network.${1}6.reqprefix='auto'\n"
     r"\1set network.${1}6.sourcefilter='0'\n"
     r"\1set network.${1}6.delegate='1'",
     text,
@@ -79,16 +89,94 @@ print("patched wan6 defaults lines:", count)
 if count < 1:
     raise SystemExit("未在 config_generate 中找到 wan6 proto='dhcpv6' 默认赋值")
 PY
-if grep -qF "set network.\${1}6.proto='dhcpv6'" "${CFG_GEN}"; then
-    die "config_generate 中仍存在 wan6 proto='dhcpv6' 默认赋值，补丁未完全生效：${CFG_GEN}"
+grep -qF "set network.\${1}6.proto='dhcpv6'" "${CFG_GEN}" \
+    || die "config_generate 中 wan6 proto='dhcpv6' 缺失：${CFG_GEN}"
+if grep -qF "set network.\${1}6.proto='none'" "${CFG_GEN}"; then
+    die "config_generate 中仍存在 wan6 proto='none'（与 odhcp6c 方案冲突）：${CFG_GEN}"
 fi
-grep -qF "set network.\${1}6.proto='none'" "${CFG_GEN}" \
-    || die "config_generate 中 wan6 proto='none' 写入失败：${CFG_GEN}"
+grep -qF "set network.\${1}6.reqaddress='try'" "${CFG_GEN}" \
+    || die "config_generate 中 wan6 reqaddress='try' 写入失败：${CFG_GEN}"
+grep -qF "set network.\${1}6.reqprefix='auto'" "${CFG_GEN}" \
+    || die "config_generate 中 wan6 reqprefix='auto' 写入失败：${CFG_GEN}"
 grep -qF "set network.\${1}6.sourcefilter='0'" "${CFG_GEN}" \
     || die "config_generate 中 wan6 sourcefilter='0' 写入失败：${CFG_GEN}"
 grep -qF "set network.\${1}6.delegate='1'" "${CFG_GEN}" \
     || die "config_generate 中 wan6 delegate='1' 写入失败：${CFG_GEN}"
-log "已改写 config_generate 生成的 wan6 默认配置：proto='none' / sourcefilter='0' / delegate='1'（适配仅 RA/SLAAC 上游）"
+log "已改写 config_generate 生成的 wan6 默认配置：proto='dhcpv6' / reqaddress='try' / reqprefix='auto' / sourcefilter='0' / delegate='1'"
+
+# ---------------------- 1a2. 升级 odhcp6c（修复仅 RA 上游的 RA 饥饿） -------------
+# 根因：LEDE 固定的 odhcp6c 2021-01-09（53f07e9）在“上游只发 RA、无 DHCPv6 服务器”时，
+# dhcpv6_request() 对 SOLICIT 无限重传（max_rc=0、timeout=UINT32_MAX），接收循环阻塞在
+# recvmsg；musl signal() 带 SA_RESTART，SIGIO 无法中断 recvmsg，odhcp6c_signal_process()
+# 长期得不到调度 → ra_process()/ra-updated 永不触发 → netifd 的 wan6 恒为 pending、
+# 无 l3_device → odhcpd relay 主接口不生效。
+# 修复：替换为上游 master（2026-12-11，3f07195）：非阻塞 socket + poll() 主循环，SIGIO
+# 立即中断 poll 并在循环顶部处理 RA；默认 allow_slaac_only=true（不传 -S 即生效）；
+# 不启用 -DUBUS=1，保持脚本模式（/lib/netifd/dhcpv6.script），仅依赖 libubox。
+# 新版源码已包含 GCC16 兼容修复，必须删除旧补丁 100-gcc16-option-buffer.patch。
+step "升级 odhcp6c 至上游 master 3f07195（2026-12-11，非阻塞 poll 主循环，修复仅 RA 上游的 RA 饥饿）"
+ODHCP6C_DIR="package/network/ipv6/odhcp6c"
+ODHCP6C_MK="${ODHCP6C_DIR}/Makefile"
+[[ -f "${ODHCP6C_MK}" ]] || die "未找到 ${ODHCP6C_MK}（源码结构异常）"
+python3 - "${ODHCP6C_MK}" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+
+def sub_line(pattern, repl, desc):
+    global text
+    new, n = re.subn(pattern, repl, text, count=1)
+    if n != 1:
+        raise SystemExit("未在 %s 中找到 %s" % (path, desc))
+    text = new
+
+sub_line(r"(?m)^PKG_RELEASE:=.*$", "PKG_RELEASE:=1", "PKG_RELEASE")
+sub_line(r"(?m)^PKG_SOURCE_DATE:=.*$", "PKG_SOURCE_DATE:=2026-12-11", "PKG_SOURCE_DATE")
+sub_line(r"(?m)^PKG_SOURCE_VERSION:=.*$",
+         "PKG_SOURCE_VERSION:=3f071959ee2f03c5182ff84f35ae4f9a9843d74d",
+         "PKG_SOURCE_VERSION")
+sub_line(r"(?m)^PKG_MIRROR_HASH:=.*$",
+         "PKG_MIRROR_HASH:=791b7b90f99653f487cc8974c1b5b7642f955ef7df9eeb12e600ec0746104657",
+         "PKG_MIRROR_HASH")
+
+# 新版 CMakeLists 无条件链接 libubox，不再识别 -DUSE_LIBUBOX；移除旧选项块避免无用变量
+new, n = re.subn(r"(?m)^CMAKE_OPTIONS \+= \\\n\t-DUSE_LIBUBOX=on\n\n?", "", text)
+if n > 1 or "-DUSE_LIBUBOX" in new:
+    raise SystemExit("未在 %s 中正确移除 -DUSE_LIBUBOX=on 选项块" % path)
+text = new
+
+# 确保不启用 UBus（保持脚本模式，与 LEDE netifd 匹配）
+if "-DUBUS" in text:
+    raise SystemExit("%s 中不应包含 -DUBUS 选项（需保持脚本模式）" % path)
+
+open(path, "w", encoding="utf-8").write(text)
+print("patched odhcp6c Makefile to 3f07195 (2026-12-11)")
+PY
+rm -f "${ODHCP6C_DIR}/patches/100-gcc16-option-buffer.patch"
+grep -qF "PKG_SOURCE_VERSION:=3f071959ee2f03c5182ff84f35ae4f9a9843d74d" "${ODHCP6C_MK}" \
+    || die "odhcp6c 版本号改写失败：${ODHCP6C_MK}"
+grep -qF "PKG_SOURCE_DATE:=2026-12-11" "${ODHCP6C_MK}" \
+    || die "odhcp6c 日期改写失败：${ODHCP6C_MK}"
+grep -qE "^PKG_RELEASE:=1$" "${ODHCP6C_MK}" \
+    || die "odhcp6c PKG_RELEASE 改写失败：${ODHCP6C_MK}"
+if grep -qF "53f07e9" "${ODHCP6C_MK}"; then
+    die "odhcp6c Makefile 仍残留旧版本 53f07e9：${ODHCP6C_MK}"
+fi
+if grep -qF -- "-DUSE_LIBUBOX" "${ODHCP6C_MK}"; then
+    die "odhcp6c Makefile 仍残留 -DUSE_LIBUBOX（新版已移除该选项）：${ODHCP6C_MK}"
+fi
+if [[ -f "${ODHCP6C_DIR}/patches/100-gcc16-option-buffer.patch" ]]; then
+    die "旧补丁 100-gcc16-option-buffer.patch 仍存在，会导致新版 odhcp6c 编译失败"
+fi
+# 校验脚本与 proto 处理脚本仍具备 ra-updated 与 try/auto/sourcefilter 兼容逻辑
+grep -q "ra-updated" "${ODHCP6C_DIR}/files/dhcpv6.script" \
+    || die "dhcpv6.script 缺少 ra-updated 处理逻辑：${ODHCP6C_DIR}/files/dhcpv6.script"
+grep -q "noslaaconly" "${ODHCP6C_DIR}/files/dhcpv6.sh" \
+    || die "dhcpv6.sh 缺少 noslaaconly 处理逻辑：${ODHCP6C_DIR}/files/dhcpv6.sh"
+grep -q "sourcefilter" "${ODHCP6C_DIR}/files/dhcpv6.sh" \
+    || die "dhcpv6.sh 缺少 sourcefilter 处理逻辑：${ODHCP6C_DIR}/files/dhcpv6.sh"
+log "odhcp6c 已升级至 3f07195（2026-12-11）：非阻塞 poll 主循环，保持脚本模式（未启用 UBus）"
 
 # ---------------------- 1b. 网络 / IPv6 / 防火墙 / BBR 默认源文件 ---------------
 step "写入网络 / IPv6 / 防火墙 FullCone NAT / TCP BBR 默认配置"
@@ -343,13 +431,13 @@ if uci -q get network.wan >/dev/null 2>&1; then
     uci -q set network.wan.metric='1'
 fi
 
-# WAN6：默认面向“上游只发 RA/SLAAC”的环境，关闭 DHCPv6 客户端（proto='none'），
-# 清理仅对 dhcpv6 有意义的选项，保留已有 device；写入 sourcefilter='0'、delegate='1'。
-# 若上游提供 DHCPv6-PD，可将 network.wan6.proto 改回 'dhcpv6'（UCI / LuCI 覆盖）。
+# WAN6：保持 DHCPv6 客户端（proto='dhcpv6'），由已升级的 odhcp6c 接收上游 RA/SLAAC
+# 并驱动 netifd 状态（wan6 up + l3_device，odhcpd relay 主接口依赖它）；无 DHCPv6 服务器时
+# reqaddress='try' 回退 SLAAC，reqprefix='auto' 允许请求前缀，sourcefilter='0'、delegate='1'。
 if uci -q get network.wan6 >/dev/null 2>&1; then
-    uci -q set network.wan6.proto='none'
-    uci -q delete network.wan6.reqaddress 2>/dev/null || true
-    uci -q delete network.wan6.reqprefix 2>/dev/null || true
+    uci -q set network.wan6.proto='dhcpv6'
+    uci -q set network.wan6.reqaddress='try'
+    uci -q set network.wan6.reqprefix='auto'
     uci -q delete network.wan6.norelease 2>/dev/null || true
     uci -q delete network.wan6.multipath 2>/dev/null || true
     uci -q set network.wan6.sourcefilter='0'
@@ -690,7 +778,7 @@ log "主机名：${FW_HOSTNAME}"
 log "时区：${TZ_NAME}（${TZ_CODE}）"
 log "主题：${DEFAULT_THEME} / 语言：${DEFAULT_LANG}"
 log "构建信息：GitHub 用户=${BUILD_OWNER} / 构建时间=${BUILD_TIME}"
-log "网络默认：LAN 不委派 IPv6 前缀 / 禁用 IPv6 前缀分配长度 / RA+NDP=relay、DHCPv6=disabled、移除 ra_flags；WAN 网关跃点=1；WAN 口持久 accept_ra=2（sysctl.d + hotplug + 首启）；WAN6 proto='none'（适配仅 RA/SLAAC 上游）/ sourcefilter='0' / delegate='1' / DHCP 主接口=wan6 且 RA+DHCPv6+NDP=relay"
+log "网络默认：LAN 不委派 IPv6 前缀 / 禁用 IPv6 前缀分配长度 / RA+NDP=relay、DHCPv6=disabled、移除 ra_flags；WAN 网关跃点=1；WAN 口持久 accept_ra=2（sysctl.d + hotplug + 首启）；WAN6 proto='dhcpv6'（reqaddress='try' / reqprefix='auto' / sourcefilter='0' / delegate='1'）/ DHCP 主接口=wan6 且 RA+DHCPv6+NDP=relay；odhcp6c 升级至上游 master 3f07195（2026-12-11，非阻塞 poll 主循环，修复仅 RA 上游 RA 饥饿）"
 log "主题默认：Argon 登录页品牌与侧栏一致（TypoGraphica / 1.8rem），壁纸来源=Bing"
 log "防火墙默认：FullCone NAT 启用 / TCP CCA=BBR / 输入+出站+转发=ACCEPT；系统默认 TCP 拥塞控制=BBR"
 log "AdGuardHome 默认拦截清单：仅保留 GXLCLC/Ad-blocking-list 推荐的 3 个清单"
