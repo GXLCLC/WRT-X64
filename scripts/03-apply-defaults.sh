@@ -59,6 +59,37 @@ else
     log "已移除 config_generate 中默认的 ip6assign='60'"
 fi
 
+# config_generate 默认生成的 wan6 为纯 DHCPv6 客户端；面向“上游只发 RA/SLAAC”的环境，
+# 默认改为 proto='none'（保留 device），并写入 sourcefilter='0'、delegate='1'。
+# 若上游提供 DHCPv6-PD，可在 UCI 中将 network.wan6.proto 改回 'dhcpv6'。
+python3 - "${CFG_GEN}" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+new, count = re.subn(
+    r"(?m)^([ \t]*)set network\.\$\{1\}6\.proto='dhcpv6'[ \t]*$",
+    r"\1set network.${1}6.proto='none'\n"
+    r"\1set network.${1}6.sourcefilter='0'\n"
+    r"\1set network.${1}6.delegate='1'",
+    text,
+)
+open(path, "w", encoding="utf-8").write(new)
+print("patched wan6 defaults lines:", count)
+if count < 1:
+    raise SystemExit("未在 config_generate 中找到 wan6 proto='dhcpv6' 默认赋值")
+PY
+if grep -qF "set network.\${1}6.proto='dhcpv6'" "${CFG_GEN}"; then
+    die "config_generate 中仍存在 wan6 proto='dhcpv6' 默认赋值，补丁未完全生效：${CFG_GEN}"
+fi
+grep -qF "set network.\${1}6.proto='none'" "${CFG_GEN}" \
+    || die "config_generate 中 wan6 proto='none' 写入失败：${CFG_GEN}"
+grep -qF "set network.\${1}6.sourcefilter='0'" "${CFG_GEN}" \
+    || die "config_generate 中 wan6 sourcefilter='0' 写入失败：${CFG_GEN}"
+grep -qF "set network.\${1}6.delegate='1'" "${CFG_GEN}" \
+    || die "config_generate 中 wan6 delegate='1' 写入失败：${CFG_GEN}"
+log "已改写 config_generate 生成的 wan6 默认配置：proto='none' / sourcefilter='0' / delegate='1'（适配仅 RA/SLAAC 上游）"
+
 # ---------------------- 1b. 网络 / IPv6 / 防火墙 / BBR 默认源文件 ---------------
 step "写入网络 / IPv6 / 防火墙 FullCone NAT / TCP BBR 默认配置"
 # 防火墙默认启用 FullCone NAT（package/network/config/firewall/files/firewall.config）
@@ -131,6 +162,40 @@ net.core.default_qdisc=fq
 net.ipv4.tcp_congestion_control=bbr
 EOF
 log "已写入默认 BBR sysctl 配置：/etc/sysctl.d/99-custom-bbr.conf"
+
+# X86 默认 WAN 为 eth1：转发模式下内核默认忽略 RA（accept_ra=0），这里仅对 WAN 口持久开启
+# accept_ra=2（不使用会作用于所有接口的 default.accept_ra=2），使上游仅 RA/SLAAC 时也能获得地址与默认路由
+mkdir -p package/base-files/files/etc/sysctl.d
+cat > package/base-files/files/etc/sysctl.d/90-ipv6-wan-accept-ra.conf <<'EOF'
+# 转发模式下仍接受 WAN 口（X86 默认 eth1）的 Router Advertisement（开机兜底）
+net.ipv6.conf.eth1.accept_ra = 2
+EOF
+log "已写入 WAN 口接受 RA 的开机兜底：/etc/sysctl.d/90-ipv6-wan-accept-ra.conf（eth1）"
+
+# iface hotplug：wan/wan6 ifup 时即时对实际设备写入 accept_ra=2（覆盖 eth1 改名/非默认 WAN 口）
+mkdir -p package/base-files/files/etc/hotplug.d/iface
+cat > package/base-files/files/etc/hotplug.d/iface/90-ipv6-wan-accept-ra <<'EOF'
+#!/bin/sh
+# WAN 口 ifup 时开启 accept_ra=2（forwarding=1 下仍接收上游 RA/SLAAC）
+[ "$ACTION" = "ifup" ] || exit 0
+case "$INTERFACE" in
+    wan|wan6) ;;
+    *) exit 0 ;;
+esac
+
+DEV="${DEVICE:-}"
+[ -n "${DEV}" ] || DEV="$(uci -q get "network.${INTERFACE}.device" 2>/dev/null)"
+case "${DEV}" in
+    ""|@*) exit 0 ;;
+esac
+
+SYSCTL="/proc/sys/net/ipv6/conf/${DEV}/accept_ra"
+[ -w "${SYSCTL}" ] || exit 0
+echo 2 > "${SYSCTL}" 2>/dev/null || true
+exit 0
+EOF
+chmod +x package/base-files/files/etc/hotplug.d/iface/90-ipv6-wan-accept-ra
+log "已生成 WAN 口 RA 热插拔脚本：/etc/hotplug.d/iface/90-ipv6-wan-accept-ra"
 
 # ---------------------- 1c. 写入构建者 GitHub 名称与构建时间 ---------------------
 step "写入固件构建信息：GitHub 用户 ${BUILD_OWNER} · 构建时间 ${BUILD_TIME}"
@@ -278,18 +343,36 @@ if uci -q get network.wan >/dev/null 2>&1; then
     uci -q set network.wan.metric='1'
 fi
 
-# WAN6：不勾选 IPv6 源路由、不勾选委派 IPv6 前缀
+# WAN6：默认面向“上游只发 RA/SLAAC”的环境，关闭 DHCPv6 客户端（proto='none'），
+# 清理仅对 dhcpv6 有意义的选项，保留已有 device；写入 sourcefilter='0'、delegate='1'。
+# 若上游提供 DHCPv6-PD，可将 network.wan6.proto 改回 'dhcpv6'（UCI / LuCI 覆盖）。
 if uci -q get network.wan6 >/dev/null 2>&1; then
+    uci -q set network.wan6.proto='none'
+    uci -q delete network.wan6.reqaddress 2>/dev/null || true
+    uci -q delete network.wan6.reqprefix 2>/dev/null || true
+    uci -q delete network.wan6.norelease 2>/dev/null || true
+    uci -q delete network.wan6.multipath 2>/dev/null || true
     uci -q set network.wan6.sourcefilter='0'
-    uci -q set network.wan6.delegate='0'
+    uci -q set network.wan6.delegate='1'
 fi
 uci -q commit network
 
-# LAN IPv6 设置：RA 服务 / DHCPv6 服务 / NDP 代理全部为 relay（中继模式）
+# 首启对当前 WAN 设备写入 accept_ra=2（与 /etc/sysctl.d/90-ipv6-wan-accept-ra.conf 和 hotplug 兜底一致）
+for wan_iface in wan wan6; do
+    wan_dev="\$(uci -q get network.\${wan_iface}.device 2>/dev/null)"
+    [ -n "\${wan_dev}" ] || continue
+    case "\${wan_dev}" in @*) continue ;; esac
+    if [ -w "/proc/sys/net/ipv6/conf/\${wan_dev}/accept_ra" ]; then
+        echo 2 > "/proc/sys/net/ipv6/conf/\${wan_dev}/accept_ra" 2>/dev/null || true
+    fi
+done
+
+# LAN IPv6 设置：RA / NDP 中继（relay），DHCPv6 服务关闭（纯 RA/SLAAC 上游），并移除 ra_flags 标记
 if uci -q get dhcp.lan >/dev/null 2>&1; then
     uci -q set dhcp.lan.ra='relay'
-    uci -q set dhcp.lan.dhcpv6='relay'
+    uci -q set dhcp.lan.dhcpv6='disabled'
     uci -q set dhcp.lan.ndp='relay'
+    uci -q delete dhcp.lan.ra_flags 2>/dev/null || true
     uci -q commit dhcp
 fi
 
@@ -607,7 +690,7 @@ log "主机名：${FW_HOSTNAME}"
 log "时区：${TZ_NAME}（${TZ_CODE}）"
 log "主题：${DEFAULT_THEME} / 语言：${DEFAULT_LANG}"
 log "构建信息：GitHub 用户=${BUILD_OWNER} / 构建时间=${BUILD_TIME}"
-log "网络默认：LAN 不委派 IPv6 前缀 / 禁用 IPv6 前缀分配长度 / RA+DHCPv6+NDP=relay；WAN 网关跃点=1；WAN6 不勾选源路由与委派前缀 / DHCP 主接口=wan6 且 RA+DHCPv6+NDP=relay"
+log "网络默认：LAN 不委派 IPv6 前缀 / 禁用 IPv6 前缀分配长度 / RA+NDP=relay、DHCPv6=disabled、移除 ra_flags；WAN 网关跃点=1；WAN 口持久 accept_ra=2（sysctl.d + hotplug + 首启）；WAN6 proto='none'（适配仅 RA/SLAAC 上游）/ sourcefilter='0' / delegate='1' / DHCP 主接口=wan6 且 RA+DHCPv6+NDP=relay"
 log "主题默认：Argon 登录页品牌与侧栏一致（TypoGraphica / 1.8rem），壁纸来源=Bing"
 log "防火墙默认：FullCone NAT 启用 / TCP CCA=BBR / 输入+出站+转发=ACCEPT；系统默认 TCP 拥塞控制=BBR"
 log "AdGuardHome 默认拦截清单：仅保留 GXLCLC/Ad-blocking-list 推荐的 3 个清单"
