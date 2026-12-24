@@ -194,13 +194,18 @@ ODHCP6C_PKG="$(find "${BIN_DIR}" bin/packages -type f \
 [[ -n "${ODHCP6C_PKG}" ]] \
     || die "未找到 odhcp6c 包（${BIN_DIR}/packages 或 bin/packages），无法确认 odhcp6c 升级是否生效"
 ODHCP6C_BASE="$(basename "${ODHCP6C_PKG}")"
-if [[ "${ODHCP6C_BASE}" == *2021-01-09* || "${ODHCP6C_BASE}" == *53f07e9* ]]; then
+# 版本段兼容两种包命名：ipk（odhcp6c_<ver>_<arch>.ipk）与 apk（odhcp6c-<ver>.apk），
+# 且 ipk 的日期用点号、apk 同样用点号；统一提取 "<日期>~<短提交>" 形式的版本段
+ODHCP6C_VER="$(grep -oE '[0-9]{4}\.[0-9]{2}\.[0-9]{2}~[0-9a-f]+' <<< "${ODHCP6C_BASE}" | head -n 1)"
+[[ -n "${ODHCP6C_VER}" ]] \
+    || die "无法从 odhcp6c 包名解析版本号：${ODHCP6C_BASE}"
+if [[ "${ODHCP6C_VER}" == 2021.* || "${ODHCP6C_BASE}" == *53f07e9* ]]; then
     die "odhcp6c 仍为旧版本 2021-01-09（53f07e9），未升级至上游 master：${ODHCP6C_PKG}
   修复建议：确认 scripts/03-apply-defaults.sh 的 odhcp6c 升级步骤已执行，并清理该包编译产物后重新完整编译。"
 fi
-[[ "${ODHCP6C_BASE}" == *2026-12-11* ]] \
-    || die "odhcp6c 包版本不符合预期（应包含 2026-12-11）：${ODHCP6C_BASE}"
-log "odhcp6c 已升级校验通过：${ODHCP6C_BASE}"
+[[ "${ODHCP6C_VER}" == 2026.12.11~3f07195* ]] \
+    || die "odhcp6c 包版本不符合预期（应为 2026.12.11~3f07195 上游 master 构建）：${ODHCP6C_BASE}"
+log "odhcp6c 已升级校验通过：${ODHCP6C_BASE}（版本 ${ODHCP6C_VER}）"
 grep -qE '^odhcp6c ' "${BIN_DIR}"/*.manifest 2>/dev/null \
     || warn "固件 manifest 中未找到 odhcp6c 条目（请检查默认包清单）"
 
