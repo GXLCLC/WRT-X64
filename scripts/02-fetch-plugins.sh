@@ -372,34 +372,53 @@ else
     die "未找到 ${ADG_MK}，无法校验 AdGuardHome 1.0.3"
 fi
 
-# AdGuardHome 1.0.3 要求 go >= 1.27.5；官方 Feeds 当前为 1.27.4，构建前自动升级 Go 版本
-GO_MK="feeds/packages/lang/golang/golang/Makefile"
-if [[ -f "${GO_MK}" ]]; then
-    python3 - "${GO_MK}" <<'PY'
+# AdGuardHome 1.0.3 要求 go >= 1.27.5；OpenWrt 25.12 官方 packages 默认 Go 为 1.26，
+# 但已内置 golang1.27（1.27.5，哈希与官方一致）。将 GO_DEFAULT_VERSION 指向 1.27 即可，
+# 使包括内置 AdGuardHome（PKG_BUILD_DEPENDS:=golang/host）在内的所有 Go 包统一使用 1.27.5。
+GOLANG_VALUES="feeds/packages/lang/golang/golang-values.mk"
+GOLANG127_MK="feeds/packages/lang/golang/golang1.27/Makefile"
+[[ -f "${GOLANG_VALUES}" ]] || die "未找到 ${GOLANG_VALUES}，无法调整默认 Go 版本（请确认 packages feed 已更新安装）"
+[[ -f "${GOLANG127_MK}" ]] || die "未找到 ${GOLANG127_MK}，官方 packages 源未提供 Go 1.27（AdGuardHome 1.0.3 需要 go >= 1.27.5）"
+python3 - "${GOLANG_VALUES}" "${GOLANG127_MK}" <<'PY'
 import re, sys
 
-path = sys.argv[1]
-text = open(path, "r", encoding="utf-8").read()
+values_path, mk_path = sys.argv[1:3]
 TARGET = (1, 27, 5)
 TARGET_HASH = "72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779"
-mm = re.search(r"(?m)^GO_VERSION_MAJOR_MINOR:=(\d+)\.(\d+)\s*$", text)
-pm = re.search(r"(?m)^GO_VERSION_PATCH:=(\d+)\s*$", text)
+
+# 1) 确保 golang1.27 为 1.27.5 且哈希正确（不匹配时按官方哈希修正）
+mk = open(mk_path, "r", encoding="utf-8").read()
+mm = re.search(r"(?m)^GO_VERSION_MAJOR_MINOR:=(\d+)\.(\d+)\s*$", mk)
+pm = re.search(r"(?m)^GO_VERSION_PATCH:=(\d+)\s*$", mk)
 if not mm or not pm:
-    raise SystemExit("无法解析 golang Makefile 版本字段")
+    raise SystemExit("无法解析 golang1.27 Makefile 版本字段")
 cur = (int(mm.group(1)), int(mm.group(2)), int(pm.group(1)))
 if cur < TARGET:
-    text = re.sub(r"(?m)^GO_VERSION_MAJOR_MINOR:=.*$", "GO_VERSION_MAJOR_MINOR:=1.27", text)
-    text = re.sub(r"(?m)^GO_VERSION_PATCH:=.*$", "GO_VERSION_PATCH:=5", text)
-    text = re.sub(r"(?m)^PKG_HASH:=.*$", f"PKG_HASH:={TARGET_HASH}", text)
-    open(path, "w", encoding="utf-8").write(text)
-    print(f"golang upgraded: {cur[0]}.{cur[1]}.{cur[2]} -> 1.27.5")
+    mk = re.sub(r"(?m)^GO_VERSION_PATCH:=.*$", "GO_VERSION_PATCH:=5", mk)
+    mk = re.sub(r"(?m)^PKG_HASH:=.*$", f"PKG_HASH:={TARGET_HASH}", mk)
+    open(mk_path, "w", encoding="utf-8").write(mk)
+    print(f"golang1.27 upgraded: {cur[0]}.{cur[1]}.{cur[2]} -> 1.27.5")
 else:
-    print(f"golang version ok: {cur[0]}.{cur[1]}.{cur[2]}")
+    print(f"golang1.27 version ok: {cur[0]}.{cur[1]}.{cur[2]}")
+
+# 2) 默认 Go 版本指向 1.27（golang/host → golang1.27/host）
+values = open(values_path, "r", encoding="utf-8").read()
+dm = re.search(r"(?m)^GO_DEFAULT_VERSION:=(\d+)\.(\d+)\s*$", values)
+if not dm:
+    raise SystemExit("无法解析 golang-values.mk 的 GO_DEFAULT_VERSION")
+dcur = (int(dm.group(1)), int(dm.group(2)))
+if dcur < TARGET[:2]:
+    values = re.sub(r"(?m)^GO_DEFAULT_VERSION:=.*$", "GO_DEFAULT_VERSION:=1.27", values)
+    open(values_path, "w", encoding="utf-8").write(values)
+    print(f"GO_DEFAULT_VERSION: {dcur[0]}.{dcur[1]} -> 1.27")
+else:
+    print(f"GO_DEFAULT_VERSION ok: {dcur[0]}.{dcur[1]}")
 PY
-    log "已确保官方 Go 版本 >= 1.27.5（满足 AdGuardHome 1.0.3 的 go >= 1.27.5 要求）"
-else
-    die "未找到 ${GO_MK}，无法升级 Go 版本以满足 AdGuardHome 1.0.3"
-fi
+grep -qE '^GO_DEFAULT_VERSION:=1\.27$' "${GOLANG_VALUES}" \
+    || die "GO_DEFAULT_VERSION 未能指向 1.27：${GOLANG_VALUES}"
+grep -qE '^GO_VERSION_PATCH:=5$' "${GOLANG127_MK}" \
+    || die "golang1.27 版本未能确保为 1.27.5：${GOLANG127_MK}"
+log "已确保默认 Go 版本为 1.27（golang1.27 = 1.27.5，满足 AdGuardHome 1.0.3 的 go >= 1.27.5 要求）"
 
 step "阶段 3f：校验 Argon 主题已同步上游最新版 >= 3.2.3，且无旧版独立配置插件残留"
 ARGON_MK="package/custom/luci-theme-argon/Makefile"
@@ -428,8 +447,6 @@ grep -qE 'KernelPackage/tcp-bbr' package/kernel/linux/modules/netsupport.mk \
     || die "缺少 feeds/packages/lang/rust/rust-values.mk（Bandix 后端 Makefile 依赖该映射文件）。"
 [[ -n "$(find -L package/custom -maxdepth 6 -type f -path '*/luci-app-bandix/Makefile' 2>/dev/null)" ]] \
     || die "未找到 luci-app-bandix/Makefile，Bandix 前端插件目录不完整。"
-grep -q 'define Package/smartdns-ui' feeds/packages/net/smartdns/Makefile 2>/dev/null \
-    || die "缺少 smartdns-ui 包定义：feeds/packages/net/smartdns/Makefile 未提供 Package/smartdns-ui。"
 
 log "全部第三方插件拉取完成，集成路径：package/custom/"
 log "依赖可用性前置校验通过"

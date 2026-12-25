@@ -18,7 +18,7 @@ step() { echo -e "\n${C_BLUE}==>${C_OFF} $*"; }
 
 # ---- 目录约定 -----------------------------------------------------------------
 # BUILDER_ROOT : 本构建工程（仓库）根目录
-# OPENWRT_ROOT : LEDE 源码根目录（工作流通过环境变量注入）
+# OPENWRT_ROOT : OpenWrt 25.12 源码根目录（工作流通过环境变量注入）
 _LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _REPO_ROOT="$(cd "${_LIB_DIR}/../.." && pwd)"
 export BUILDER_ROOT="${BUILDER_ROOT:-${_REPO_ROOT}}"
@@ -51,7 +51,7 @@ _on_err() {
 trap _on_err ERR
 
 enter_source() {
-    [[ -d "${OPENWRT_ROOT}" ]] || die "未找到 LEDE 源码目录：${OPENWRT_ROOT}（路径错误或源码未拉取）"
+    [[ -d "${OPENWRT_ROOT}" ]] || die "未找到 OpenWrt 源码目录：${OPENWRT_ROOT}（路径错误或源码未拉取）"
     cd "${OPENWRT_ROOT}"
     log "进入源码目录：${OPENWRT_ROOT}"
 }
@@ -81,7 +81,7 @@ require_repo() {
         die "仓库不可达或分支不存在：${repo} @ ${branch}
   定位信息：git ls-remote --heads ${repo} ${branch} 返回失败
   修复建议：
-    1) 确认分支名是否正确（大雕 feeds：packages=master、luci=openwrt-25.12、routing=master/main）；
+    1) 确认分支名是否正确（OpenWrt 官方 feeds：packages/luci/routing 均为 openwrt-25.12）；
     2) 若为网络抖动或 GitHub 限流，重新手动触发 workflow_dispatch 即可；
     3) 若上游改名或删分支，请同步修改 scripts/01-init-env.sh 与 scripts/02-fetch-plugins.sh 中的源定义。"
     fi

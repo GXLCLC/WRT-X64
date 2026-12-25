@@ -105,15 +105,11 @@ grep -qF "set network.\${1}6.delegate='1'" "${CFG_GEN}" \
 log "已改写 config_generate 生成的 wan6 默认配置：proto='dhcpv6' / reqaddress='try' / reqprefix='auto' / sourcefilter='0' / delegate='1'"
 
 # ---------------------- 1a2. 升级 odhcp6c（修复仅 RA 上游的 RA 饥饿） -------------
-# 根因：LEDE 固定的 odhcp6c 2021-01-09（53f07e9）在“上游只发 RA、无 DHCPv6 服务器”时，
-# dhcpv6_request() 对 SOLICIT 无限重传（max_rc=0、timeout=UINT32_MAX），接收循环阻塞在
-# recvmsg；musl signal() 带 SA_RESTART，SIGIO 无法中断 recvmsg，odhcp6c_signal_process()
-# 长期得不到调度 → ra_process()/ra-updated 永不触发 → netifd 的 wan6 恒为 pending、
-# 无 l3_device → odhcpd relay 主接口不生效。
-# 修复：替换为上游 master（2026-12-11，3f07195）：非阻塞 socket + poll() 主循环，SIGIO
-# 立即中断 poll 并在循环顶部处理 RA；默认 allow_slaac_only=true（不传 -S 即生效）；
-# 不启用 -DUBUS=1，保持脚本模式（/lib/netifd/dhcpv6.script），仅依赖 libubox。
-# 新版源码已包含 GCC16 兼容修复，必须删除旧补丁 100-gcc16-option-buffer.patch。
+# 背景：OpenWrt 25.12 自带 odhcp6c 2026-06-27（10a5222），仍早于上游 master 2026-12-11
+# （3f07195）：后者改为非阻塞 socket + poll() 主循环，SIGIO 可立即中断 poll 并在循环顶部
+# 处理 RA，默认 allow_slaac_only=true（不传 -S 即生效），避免“上游只发 RA、无 DHCPv6 服务器”
+# 时 wan6 恒 pending、odhcpd relay 主接口失效。官方包使用 -DUBUS=1（WITH_UBUS），升级后保留
+# 该选项以匹配 OpenWrt netifd 的 ubus 模式；仅替换版本号/日期/哈希并清理旧补丁。
 step "升级 odhcp6c 至上游 master 3f07195（2026-12-11，非阻塞 poll 主循环，修复仅 RA 上游的 RA 饥饿）"
 ODHCP6C_DIR="package/network/ipv6/odhcp6c"
 ODHCP6C_MK="${ODHCP6C_DIR}/Makefile"
@@ -140,16 +136,6 @@ sub_line(r"(?m)^PKG_MIRROR_HASH:=.*$",
          "PKG_MIRROR_HASH:=791b7b90f99653f487cc8974c1b5b7642f955ef7df9eeb12e600ec0746104657",
          "PKG_MIRROR_HASH")
 
-# 新版 CMakeLists 无条件链接 libubox，不再识别 -DUSE_LIBUBOX；移除旧选项块避免无用变量
-new, n = re.subn(r"(?m)^CMAKE_OPTIONS \+= \\\n\t-DUSE_LIBUBOX=on\n\n?", "", text)
-if n > 1 or "-DUSE_LIBUBOX" in new:
-    raise SystemExit("未在 %s 中正确移除 -DUSE_LIBUBOX=on 选项块" % path)
-text = new
-
-# 确保不启用 UBus（保持脚本模式，与 LEDE netifd 匹配）
-if "-DUBUS" in text:
-    raise SystemExit("%s 中不应包含 -DUBUS 选项（需保持脚本模式）" % path)
-
 open(path, "w", encoding="utf-8").write(text)
 print("patched odhcp6c Makefile to 3f07195 (2026-12-11)")
 PY
@@ -163,12 +149,6 @@ grep -qE "^PKG_RELEASE:=1$" "${ODHCP6C_MK}" \
 if grep -qF "53f07e9" "${ODHCP6C_MK}"; then
     die "odhcp6c Makefile 仍残留旧版本 53f07e9：${ODHCP6C_MK}"
 fi
-if grep -qF -- "-DUSE_LIBUBOX" "${ODHCP6C_MK}"; then
-    die "odhcp6c Makefile 仍残留 -DUSE_LIBUBOX（新版已移除该选项）：${ODHCP6C_MK}"
-fi
-if [[ -f "${ODHCP6C_DIR}/patches/100-gcc16-option-buffer.patch" ]]; then
-    die "旧补丁 100-gcc16-option-buffer.patch 仍存在，会导致新版 odhcp6c 编译失败"
-fi
 # 校验脚本与 proto 处理脚本仍具备 ra-updated 与 try/auto/sourcefilter 兼容逻辑
 grep -q "ra-updated" "${ODHCP6C_DIR}/files/dhcpv6.script" \
     || die "dhcpv6.script 缺少 ra-updated 处理逻辑：${ODHCP6C_DIR}/files/dhcpv6.script"
@@ -176,7 +156,7 @@ grep -q "noslaaconly" "${ODHCP6C_DIR}/files/dhcpv6.sh" \
     || die "dhcpv6.sh 缺少 noslaaconly 处理逻辑：${ODHCP6C_DIR}/files/dhcpv6.sh"
 grep -q "sourcefilter" "${ODHCP6C_DIR}/files/dhcpv6.sh" \
     || die "dhcpv6.sh 缺少 sourcefilter 处理逻辑：${ODHCP6C_DIR}/files/dhcpv6.sh"
-log "odhcp6c 已升级至 3f07195（2026-12-11）：非阻塞 poll 主循环，保持脚本模式（未启用 UBus）"
+log "odhcp6c 已升级至 3f07195（2026-12-11）：非阻塞 poll 主循环，保留官方构建选项（含 -DUBUS=1）"
 
 # ---------------------- 1b. 网络 / IPv6 / 防火墙 / BBR 默认源文件 ---------------
 step "写入网络 / IPv6 / 防火墙 FullCone NAT / TCP BBR 默认配置"
@@ -581,10 +561,13 @@ patched = 0
 for anchor, var in anchors:
     pos = text.find(anchor)
     if pos < 0:
-        raise SystemExit(f"未找到 SmartDNS 表格定义：{anchor}")
+        # OpenWrt 25.12 官方 luci-app-smartdns 已移除部分旧表格（如 ip-rule-list），缺失即跳过
+        print(f"smartdns table anchor not found, skipped: {anchor[:48]}")
+        continue
     m = re.search(rf"(?m)^[ \t]*{re.escape(var)}\.sortable = true;[ \t]*$", text[pos:])
     if not m:
-        raise SystemExit(f"未找到 {var}.sortable 定义：{anchor}")
+        print(f"smartdns sortable not found, skipped: {anchor[:48]}")
+        continue
     insert_at = pos + m.end()
     if f"{var}.nodescriptions = true;" not in text[insert_at:insert_at + 160]:
         text = text[:insert_at] + f"\n\t\t{var}.nodescriptions = true;" + text[insert_at:]

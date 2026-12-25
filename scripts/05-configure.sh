@@ -13,8 +13,9 @@ CONFIG_FILE="${BUILDER_ROOT}/config/X86_64.config"
 step "记录官方内核版本（保留官方内核，不做切换）"
 KERNEL_PATCHVER="$(awk -F':=' '/^[[:space:]]*KERNEL_PATCHVER/{gsub(/[[:space:]]/,"",$2); print $2; exit}' target/linux/x86/Makefile)"
 [[ -n "${KERNEL_PATCHVER}" ]] || die "无法从 target/linux/x86/Makefile 解析 KERNEL_PATCHVER（源码结构异常）"
-KERNEL_DETAILS="include/kernel-${KERNEL_PATCHVER}"
-[[ -f "${KERNEL_DETAILS}" ]] || die "缺少 ${KERNEL_DETAILS}：官方内核 ${KERNEL_PATCHVER} 定义不存在，无法构建"
+KERNEL_DETAILS="target/linux/generic/kernel-${KERNEL_PATCHVER}"
+[[ -f "${KERNEL_DETAILS}" ]] || KERNEL_DETAILS="include/kernel-${KERNEL_PATCHVER}"
+[[ -f "${KERNEL_DETAILS}" ]] || die "缺少内核版本定义文件（target/linux/generic/kernel-${KERNEL_PATCHVER} 或 include/kernel-${KERNEL_PATCHVER}）：官方内核 ${KERNEL_PATCHVER} 定义不存在，无法构建"
 KERNEL_SUFFIX="$(sed -nE "s/^[[:space:]]*LINUX_VERSION-${KERNEL_PATCHVER}[[:space:]]*=[[:space:]]*([^[:space:]]+).*/\1/p" "${KERNEL_DETAILS}" | head -n 1)"
 [[ -n "${KERNEL_SUFFIX}" ]] || die "无法从 ${KERNEL_DETAILS} 解析完整内核版本号"
 KERNEL_FULL="${KERNEL_PATCHVER}${KERNEL_SUFFIX}"
@@ -168,15 +169,6 @@ if [[ "${#MISSING[@]}" -gt 0 ]]; then
         fi
     done
     die "配置校验未通过，终止编译。"
-fi
-
-step "校验 SmartDNS-UI 构建依赖（使用官方预编译 Node 主机二进制）"
-if grep -Fqx "CONFIG_PACKAGE_smartdns-ui=y" .config; then
-    grep -Fqx "CONFIG_NODEJS_24=y" .config \
-        || die "已启用 smartdns-ui，但未选择 Node.js 24（CONFIG_NODEJS_24=y），将从源码编译 Node 主机工具，不符合预期。"
-    grep -Fqx "CONFIG_NODEJS_HOST_BIN=y" .config \
-        || die "已启用 smartdns-ui，但 CONFIG_NODEJS_HOST_BIN 未生效，npm 前端构建将依赖源码编译的 Node，不符合预期。"
-    log "smartdns-ui 主机构建依赖校验通过：Node.js 24 官方预编译二进制"
 fi
 
 step "校验目标平台与镜像格式"

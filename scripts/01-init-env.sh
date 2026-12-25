@@ -1,36 +1,32 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# 步骤一：写入大雕 Feeds 源 → 批量更新 → 批量安装 → 扫描可用包清单
+# 步骤一：写入 OpenWrt 25.12 官方 Feeds 源 → 批量更新 → 批量安装 → 扫描可用包清单
 # 策略：优先批量拉取官方 Feeds，扫描成果后只把缺失项交给第三方源补漏
 # ==============================================================================
 source "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 enter_source
 
-PACKAGES_URL="https://github.com/coolsnowwolf/packages.git"
-LUCI_URL="https://github.com/coolsnowwolf/luci.git"
-ROUTING_URL="https://github.com/coolsnowwolf/routing.git"
+PACKAGES_URL="https://github.com/openwrt/packages.git"
+LUCI_URL="https://github.com/openwrt/luci.git"
+ROUTING_URL="https://github.com/openwrt/routing.git"
+FEEDS_BRANCH="openwrt-25.12"
 
 step "前置校验：Feeds 仓库连通性与分支存在性"
-# packages 固定 master；luci 固定 openwrt-25.12
-PACKAGES_BRANCH="$(resolve_branch "${PACKAGES_URL}" master)" \
-    || die "大雕 packages 源不可达或缺少 master 分支：${PACKAGES_URL}
+# OpenWrt 25.12 官方 feeds：packages / luci / routing 统一使用 openwrt-25.12 分支
+PACKAGES_BRANCH="$(resolve_branch "${PACKAGES_URL}" "${FEEDS_BRANCH}")" \
+    || die "OpenWrt packages 源不可达或缺少 ${FEEDS_BRANCH} 分支：${PACKAGES_URL}
   修复建议：检查仓库地址/分支名；若为网络问题，重新手动触发 workflow_dispatch。"
-LUCI_BRANCH="$(resolve_branch "${LUCI_URL}" openwrt-25.12)" \
-    || die "大雕 luci 源不可达或缺少 openwrt-25.12 分支：${LUCI_URL}
-  修复建议：确认 luci 仓库仍维护 openwrt-25.12 分支，或同步更新 scripts/01-init-env.sh。"
-# routing 文档要求 master；上游若已切换为 main，则自动回退到实际存在的分支并提示
-if ROUTING_BRANCH="$(resolve_branch "${ROUTING_URL}" master)"; then
-    log "routing 分支按文档固定为：master"
-else
-    ROUTING_BRANCH="$(resolve_branch "${ROUTING_URL}" main)" \
-        || die "大雕 routing 源不可达，master/main 分支均不存在：${ROUTING_URL}"
-    warn "routing 仓库已无 master 分支，自动使用实际存在的分支：${ROUTING_BRANCH}"
-fi
+LUCI_BRANCH="$(resolve_branch "${LUCI_URL}" "${FEEDS_BRANCH}")" \
+    || die "OpenWrt luci 源不可达或缺少 ${FEEDS_BRANCH} 分支：${LUCI_URL}
+  修复建议：确认 luci 仓库仍维护 ${FEEDS_BRANCH} 分支，或同步更新 scripts/01-init-env.sh。"
+ROUTING_BRANCH="$(resolve_branch "${ROUTING_URL}" "${FEEDS_BRANCH}")" \
+    || die "OpenWrt routing 源不可达或缺少 ${FEEDS_BRANCH} 分支：${ROUTING_URL}
+  修复建议：确认 routing 仓库仍维护 ${FEEDS_BRANCH} 分支，或同步更新 scripts/01-init-env.sh。"
 log "Feeds 分支确认：packages=${PACKAGES_BRANCH} / luci=${LUCI_BRANCH} / routing=${ROUTING_BRANCH}"
 
-step "写入 feeds.conf.default（仅使用文档指定的大雕官方软件源）"
+step "写入 feeds.conf.default（OpenWrt 25.12 官方软件源）"
 cat > feeds.conf.default <<EOF
-# 大雕 LEDE 配套软件源（分支由脚本校验后写入）
+# OpenWrt 25.12 官方软件源（分支由脚本校验后写入）
 src-git packages ${PACKAGES_URL};${PACKAGES_BRANCH}
 src-git luci ${LUCI_URL};${LUCI_BRANCH}
 src-git routing ${ROUTING_URL};${ROUTING_BRANCH}

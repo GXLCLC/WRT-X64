@@ -12,8 +12,8 @@ permissions:
 env:
   TZ: Asia/Shanghai
   BUILD_OWNER: ${{ github.repository_owner }}
-  SOURCE_URL: https://github.com/coolsnowwolf/lede
-  SOURCE_BRANCH: master
+  SOURCE_URL: https://github.com/openwrt/openwrt
+  SOURCE_BRANCH: openwrt-25.12
   OPENWRT_ROOT: ${{ github.workspace }}/lede
   BUILDER_ROOT: ${{ github.workspace }}/builder
 
@@ -65,11 +65,11 @@ jobs:
           df -h / | tail -1
 
       # ------------------------------------------------------------------ 源码
-      # 5. 固定拉取大雕 LEDE 仓库 master 分支源码（浅克隆）
-      - name: 拉取 LEDE 源码（coolsnowwolf/lede @ master）
+      # 5. 固定拉取 OpenWrt 官方仓库 openwrt-25.12 分支源码（浅克隆）
+      - name: 拉取 OpenWrt 25.12 源码（openwrt/openwrt @ openwrt-25.12）
         run: |
           mkdir -p "$OPENWRT_ROOT"
-          # 拉取前强制校验：仓库连通性与 master 分支存在
+          # 拉取前强制校验：仓库连通性与 openwrt-25.12 分支存在
           if ! git ls-remote --exit-code --heads "$SOURCE_URL" "$SOURCE_BRANCH" >/dev/null 2>&1; then
             echo "ERROR: 源码仓库不可达或分支不存在：${SOURCE_URL} @ ${SOURCE_BRANCH}" > "${OPENWRT_ROOT}/build-error.log"
             exit 1
@@ -77,7 +77,7 @@ jobs:
           rmdir "$OPENWRT_ROOT"
           if ! git clone --depth=1 --branch "$SOURCE_BRANCH" "$SOURCE_URL" "$OPENWRT_ROOT"; then
             mkdir -p "$OPENWRT_ROOT"
-            echo "ERROR: LEDE 源码克隆失败：${SOURCE_URL} @ ${SOURCE_BRANCH}" > "${OPENWRT_ROOT}/build-error.log"
+            echo "ERROR: OpenWrt 源码克隆失败：${SOURCE_URL} @ ${SOURCE_BRANCH}" > "${OPENWRT_ROOT}/build-error.log"
             exit 1
           fi
           cd "$OPENWRT_ROOT"
@@ -95,8 +95,8 @@ jobs:
             lede-dl-${{ runner.os }}-x86-64-
 
       # ---------------------------------------------------------------- 配置
-      # 7. 写入大雕官方 Feeds 源，批量更新安装并扫描可用包
-      - name: 初始化 Feeds（大雕官方源批量更新 + 安装 + 扫描）
+      # 7. 写入 OpenWrt 官方 Feeds 源，批量更新安装并扫描可用包
+      - name: 初始化 Feeds（OpenWrt 官方源批量更新 + 安装 + 扫描）
         run: bash "$BUILDER_ROOT/scripts/01-init-env.sh"
 
       # 8. 第三方插件拉取：Feeds 优先 → small-package → openwrt-packages → 独立仓库
