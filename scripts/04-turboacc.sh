@@ -212,3 +212,52 @@ EOF
 else
     log "当前 x86 内核补丁版本为 ${X86_KVER_PATCHVER:-未知}（非 6.18），跳过 flowtable 桥接出向补丁"
 fi
+
+# ---------------------- 6. 全锥形 NAT（nftables fullcone）官方 25.12 适配 -------
+# 背景：OpenWrt 25.12 官方 firewall4（b6e5157）不识别 firewall.@defaults[0].fullcone，
+# 其 nftables / libnftnl 也不含 fullcone 表达式，导致 Turbo ACC 的“全锥形 NAT”
+# 始终显示未在运行。这里为官方包注入 fullcone 支持补丁，配合 vendor/fullconenat-nft
+# 提供的 kmod-nft-fullcone 内核模块，由 fw4 自动探测并在 nat 链生成 fullcone 规则。
+step "注入全锥形 NAT（nftables fullcone 表达式）支持补丁"
+FULLCONE_PATCH_DIR="${BUILDER_ROOT}/patches/fullcone"
+NFTABLES_MK="package/network/utils/nftables/Makefile"
+LIBNFTNL_MK="package/libs/libnftnl/Makefile"
+FIREWALL4_MK="package/network/config/firewall4/Makefile"
+for f in "${NFTABLES_MK}" "${LIBNFTNL_MK}" "${FIREWALL4_MK}"; do
+    [[ -f "${f}" ]] || die "未找到官方包 Makefile：${f}，无法注入全锥形 NAT 补丁"
+done
+
+NFTABLES_VER="$(sed -n 's/^PKG_VERSION:=[[:space:]]*//p' "${NFTABLES_MK}" | head -n 1)"
+LIBNFTNL_VER="$(sed -n 's/^PKG_VERSION:=[[:space:]]*//p' "${LIBNFTNL_MK}" | head -n 1)"
+FIREWALL4_VER="$(sed -n 's/^PKG_SOURCE_VERSION:=[[:space:]]*//p' "${FIREWALL4_MK}" | head -n 1)"
+[[ "${NFTABLES_VER}" == "1.1.6" ]] \
+    || die "nftables 版本已变化（当前 ${NFTABLES_VER:-未知}）：patches/fullcone/002-nftables-fullcone.patch 针对 1.1.6 生成，请按新版本重新生成补丁"
+[[ "${LIBNFTNL_VER}" == "1.3.1" ]] \
+    || die "libnftnl 版本已变化（当前 ${LIBNFTNL_VER:-未知}）：patches/fullcone/001-libnftnl-fullcone.patch 针对 1.3.1 生成，请按新版本重新生成补丁"
+[[ "${FIREWALL4_VER}" == "b6e5157527d361f99ad52eaa6da273cb0f2dfd59" ]] \
+    || die "firewall4 源码版本已变化（当前 ${FIREWALL4_VER:-未知}）：patches/fullcone/003-firewall4-fullcone.patch 针对 b6e5157 生成，请按新版本重新生成补丁"
+[[ -f package/custom/fullconenat-nft/Makefile ]] \
+    || die "缺少内置内核模块包 package/custom/fullconenat-nft（vendor/fullconenat-nft 未复制成功）"
+
+mkdir -p package/libs/libnftnl/patches package/network/utils/nftables/patches package/network/config/firewall4/patches
+cp "${FULLCONE_PATCH_DIR}/001-libnftnl-fullcone.patch" package/libs/libnftnl/patches/001-libnftnl-fullcone.patch
+cp "${FULLCONE_PATCH_DIR}/002-nftables-fullcone.patch" package/network/utils/nftables/patches/002-nftables-fullcone.patch
+cp "${FULLCONE_PATCH_DIR}/003-firewall4-fullcone.patch" package/network/config/firewall4/patches/001-firewall4-fullcone.patch
+for f in \
+    package/libs/libnftnl/patches/001-libnftnl-fullcone.patch \
+    package/network/utils/nftables/patches/002-nftables-fullcone.patch \
+    package/network/config/firewall4/patches/001-firewall4-fullcone.patch; do
+    [[ -s "${f}" ]] || die "全锥形 NAT 补丁注入失败（文件缺失或为空）：${f}"
+done
+# firewall4 补丁会在默认防火墙配置中写入 option fullcone '1'，并新增 zone-fullcone.uc 模板
+grep -q "option fullcone" package/network/config/firewall4/patches/001-firewall4-fullcone.patch \
+    || die "firewall4 全锥形 NAT 补丁内容异常：未包含默认 fullcone 配置"
+# libnftnl 补丁会修改 src/Makefile.am（新增 expr/fullcone.c），需启用 autoreconf 重新生成构建文件
+LIBNFTNL_PKG_MK="package/libs/libnftnl/Makefile"
+if ! grep -qE '^PKG_FIXUP[?:]?=' "${LIBNFTNL_PKG_MK}"; then
+    sed -i '0,/^PKG_BUILD_PARALLEL:=1$/s//PKG_FIXUP:=autoreconf\nPKG_BUILD_PARALLEL:=1/' "${LIBNFTNL_PKG_MK}"
+    grep -qE '^PKG_FIXUP:=autoreconf$' "${LIBNFTNL_PKG_MK}" \
+        || die "为 libnftnl 启用 PKG_FIXUP:=autoreconf 失败：${LIBNFTNL_PKG_MK}"
+    log "已为 libnftnl 启用 PKG_FIXUP:=autoreconf（重新生成 Makefile.in，纳入 src/expr/fullcone.c）"
+fi
+log "已注入全锥形 NAT 补丁：libnftnl ${LIBNFTNL_VER} / nftables ${NFTABLES_VER} / firewall4 ${FIREWALL4_VER:0:7}（配合 kmod-nft-fullcone 内核模块）"

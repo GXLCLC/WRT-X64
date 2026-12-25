@@ -83,18 +83,18 @@ if [[ -d package/custom ]]; then
     done < <(find package/custom -name Makefile -type f 2>/dev/null)
 fi
 
-step "校验第三方内核模块：仅允许文档指定的 kmod-oaf，禁止引入外部 kmod"
+step "校验第三方内核模块：仅允许文档指定的 kmod-oaf 与全锥形 NAT 所需的 kmod-nft-fullcone，禁止引入其他外部 kmod"
 if [[ -d package/custom ]]; then
     while IFS= read -r mf; do
         [[ -n "${mf}" ]] || continue
         if grep -qE 'KernelPackage/' "${mf}"; then
             while IFS= read -r kpkg; do
                 [[ -n "${kpkg}" ]] || continue
-                if [[ "${kpkg}" == "oaf" ]]; then
-                    log "允许的第三方内核模块：kmod-oaf（${mf}）"
+                if [[ "${kpkg}" == "oaf" || "${kpkg}" == "nft-fullcone" ]]; then
+                    log "允许的第三方内核模块：kmod-${kpkg}（${mf}）"
                 else
                     die "检测到未允许的外部内核模块：kmod-${kpkg}（${mf}）
-  依赖冲突策略：保留官方内核，仅移除冲突第三方模块，禁止引入外部 kmod。
+  依赖冲突策略：保留官方内核，仅允许 kmod-oaf（OAF 应用过滤）与 kmod-nft-fullcone（全锥形 NAT），禁止引入其他外部 kmod。
   修复建议：从该插件源中排除此内核模块，或改用官方内核已提供的实现。"
                 fi
             done < <(grep -oE 'KernelPackage/[A-Za-z0-9._+-]+' "${mf}" | sed 's#KernelPackage/##' | sort -u)

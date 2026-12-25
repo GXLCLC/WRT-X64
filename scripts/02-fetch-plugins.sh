@@ -224,10 +224,10 @@ for entry in "${TODO[@]}"; do
     fi
 done
 
-# ------------------- 阶段 2b：本仓库内置 kenzok8 AdGuardHome 软件包 ------------
-step "阶段 2b：复制本仓库内置的 kenzok8 AdGuardHome 软件包（不重新拉取上游，避免版本/冲突问题）"
+# ------------------- 阶段 2b：本仓库内置第三方软件包 ---------------------------
+step "阶段 2b：复制本仓库内置软件包（AdGuardHome / nftables 全锥形 NAT 内核模块，不重新拉取上游）"
 mkdir -p package/custom
-for vpkg in adguardhome luci-app-adguardhome; do
+for vpkg in adguardhome luci-app-adguardhome fullconenat-nft; do
     vsrc="${BUILDER_ROOT}/vendor/${vpkg}"
     [[ -f "${vsrc}/Makefile" ]] || die "缺少内置软件包目录：${vsrc}（请确认仓库 vendor/ 目录完整）"
     rm -rf "package/custom/${vpkg}"
@@ -235,6 +235,10 @@ for vpkg in adguardhome luci-app-adguardhome; do
     INSTALLED_DIRS+=("${vpkg}")
     log "已复制内置软件包：package/custom/${vpkg}（来源：vendor/${vpkg}）"
 done
+[[ -f "package/custom/fullconenat-nft/src/nft_ext_fullcone.c" \
+   && -f "package/custom/fullconenat-nft/src/nf_nat_fullcone.c" \
+   && -f "package/custom/fullconenat-nft/src/Makefile" ]] \
+    || die "内置 fullconenat-nft 源码不完整：package/custom/fullconenat-nft/src/（请确认 vendor/fullconenat-nft/src 已随仓库提交）"
 
 # ------------------- 阶段 3：结果汇总 ----------------------------------------
 if [[ "${#FAILED[@]}" -gt 0 ]]; then

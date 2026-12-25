@@ -178,14 +178,16 @@ KVER_COUNT="$(printf '%s\n' "${KVER_UNIQ}" | sed '/^$/d' | wc -l)"
   修复建议：确认未引入与官方内核冲突的外部 kmod，并重新完整编译。"
 log "全部 kmod 包内核版本一致：${KVER_UNIQ}"
 
-for k in kmod-oaf kmod-tcp-bbr kmod-igb kmod-r8169 kmod-usb-storage kmod-usb-net-rtl8152; do
+for k in kmod-oaf kmod-nft-fullcone kmod-tcp-bbr kmod-igb kmod-r8169 kmod-usb-storage kmod-usb-net-rtl8152; do
     found="$(find "${BIN_DIR}/packages" -maxdepth 1 -type f \
         \( -name "${k}_*.ipk" -o -name "${k}-*.ipk" -o -name "${k}_*.apk" -o -name "${k}-*.apk" \) \
         -print -quit 2>/dev/null)"
     [[ -n "${found}" ]] \
         || die "缺少必需内核模块包：${k}（检查 config/X86_64.config 对应配置是否生效）"
 done
-log "关键内核模块齐全：kmod-oaf / kmod-tcp-bbr / kmod-igb / kmod-r8169 / kmod-usb-storage / kmod-usb-net-rtl8152"
+log "关键内核模块齐全：kmod-oaf / kmod-nft-fullcone / kmod-tcp-bbr / kmod-igb / kmod-r8169 / kmod-usb-storage / kmod-usb-net-rtl8152"
+grep -qE '^kmod-nft-fullcone([[:space:]]|$)' "${BIN_DIR}"/*.manifest 2>/dev/null \
+    || warn "固件 manifest 中未找到 kmod-nft-fullcone 条目（请检查全锥形 NAT 内核模块是否进入默认包清单）"
 
 # 校验 odhcp6c 已升级为上游 master（2026-12-11），避免遗留 2021 版导致仅 RA 上游的 RA 饥饿
 ODHCP6C_PKG="$(find "${BIN_DIR}" bin/packages -type f \
@@ -266,9 +268,12 @@ COMMIT="$(git -C "${OPENWRT_ROOT}" rev-parse --short HEAD 2>/dev/null || echo un
     echo
     echo "### 说明"
     echo "- Turbo ACC 仅保留：流量分载、全锥形 NAT、BBR；已移除 SFE / Shortcut-FE。"
+    echo "- 全锥形 NAT 已在策略中实际生效：内置 kmod-nft-fullcone 内核模块，并为官方 nftables 1.1.6 / libnftnl 1.3.1 / firewall4(b6e5157) 注入 fullcone 表达式补丁，fw4 自动探测并在 nat 链生成 fullcone 规则（Turbo ACC 页面状态显示运行中）。"
     echo "- 仅上传 squashfs 格式的 combined img.gz（BIOS/UEFI），其余产物全部过滤。"
     echo "- 已按要求移除 Design 主题、KMS 服务器、FTP 服务器、IP/MAC 绑定、Bootstrap 主题、DDNS；MultiWAN 默认仅保留规则。"
     echo "- 默认配置：LAN 不委派 IPv6 前缀且禁用 IPv6 前缀分配长度，RA/NDP 为中继模式、DHCPv6 关闭并移除 ra_flags；WAN 网关跃点为 1，WAN 接口（X86 默认 eth1）持久开启 accept_ra=2（sysctl.d 90 + iface hotplug + 首启兜底）；WAN6 保持 proto='dhcpv6' 并写入 reqaddress='try' / reqprefix='auto' / sourcefilter='0' / delegate='1'，并已将 odhcp6c 由 25.12 自带 2026-06-27 升级至上游 master 2026-12-11（非阻塞 poll 主循环，修复仅 RA 上游时 RA 饥饿导致 wan6 pending / 中继不生效），DHCP 服务器 IPv6 设置勾选指定主接口（dhcp.wan6: ignore=1 / master=1 / ra+dhcpv6+ndp=relay）；防火墙默认启用 FullCone NAT、TCP CCA 默认 BBR、输入/出站/转发全部 ACCEPT；WOL 已预装后端 etherwake / wakeonlan。"
+    echo "- Bandix 流量监控修复：新增 /etc/hotplug.d/iface/91-lan-ipv6-bandix，WAN 获取全局 /64 地址后在 br-lan 补齐同前缀 prefix::1/64 地址，使 relay 模式下的 LAN IPv6 流量（此前被漏计导致下行流量统计偏小）可被 Bandix 正常统计。"
+    echo "- 带宽监控（nlbwmon）修复：display.js 的 loadOUI() 不再请求外网 OUI 数据库（此前 raw.githubusercontent.com 返回非 JSON 错误页会抛未捕获 SyntaxError 导致整页无法渲染）；nlbwmon-action 查询前探测控制套接字，异常时自动重启 nlbwmon 并重试。"
     echo "- 固件元数据与登录横幅已写入构建者 GitHub 名称与构建时间。"
     echo "- Argon 主题已同步上游 3.2.3（配置页已内置）：登录页品牌样式与侧栏字标一致（TypoGraphica / 1.8rem / 隐藏圆角图标），壁纸来源默认 Bing；SmartDNS 默认本地端口 6053，预置阿里/腾讯/114/Cloudflare 四个 UDP 上游。"
     echo "- AdGuardHome 默认仅预置 GXLCLC/Ad-blocking-list 推荐的 3 个拦截清单。"

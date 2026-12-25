@@ -24,7 +24,8 @@
 .
 ├── .github/workflows/build-lede-x86-64.yml   # 工作流（仅 workflow_dispatch，每步中文注释）
 ├── config/X86_64.config                      # 插件、驱动、镜像配置（增删插件改这里）
-├── vendor/                                   # 内置 kenzok8 软件包：adguardhome / luci-app-adguardhome（不重新拉取，可直接编辑）
+├── vendor/                                   # 内置软件包：adguardhome / luci-app-adguardhome / fullconenat-nft（含源码，不联网拉取）
+├── patches/fullcone/                         # 官方 25.12 包全锥形 NAT 补丁（libnftnl / nftables / firewall4）
 └── scripts/
     ├── lib/common.sh                         # 公共库：日志/错误上报/前置校验/稀疏克隆/包集成
     ├── 01-init-env.sh                        # OpenWrt 官方 Feeds 写入 → 批量更新 → 安装 → 扫描成果
@@ -67,7 +68,9 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 - 删除 `feeds/luci` 集合包（如 `luci-light`）Makefile 中对 `+luci-theme-bootstrap` 的强制依赖，避免仅设 `=n` 后被依赖重新拉起；
 - 精简 MultiWAN3 默认配置：删除 `interface` / `member` / `policy` 段，仅保留 `rule`（及 `globals`）；
 - 网络默认：LAN 接口不勾选“委派 IPv6 前缀”（`delegate='0'`）、禁用 IPv6 前缀分配长度（移除 `ip6assign`），IPv6 设置中 RA 服务与 NDP 代理设为中继模式（`relay`）、DHCPv6 服务设为关闭（`disabled`），并移除 `ra_flags`；WAN 接口网关跃点（`metric`）默认为 `1`；WAN 接口（X86 默认 `eth1`）持久开启 `accept_ra=2`（`/etc/sysctl.d/90-ipv6-wan-accept-ra.conf` 开机兜底 + `/etc/hotplug.d/iface/90-ipv6-wan-accept-ra` 在 wan/wan6 `ifup` 时对实际设备写入 + 首启 `99-custom-defaults` 写入一次），使转发模式下仍能接收上游 RA/SLAAC；WAN6 接口保持 `proto='dhcpv6'`（由 odhcp6c 接收上游 RA/SLAAC 并驱动 netifd 状态，写入 `reqaddress='try'`、`reqprefix='auto'`、`sourcefilter='0'`、`delegate='1'`，清理 `norelease` / `multipath`）；同时创建/设置 `dhcp.wan6`（`ignore='1'`、`master='1'`、`ra/dhcpv6/ndp='relay'`）作为 odhcpd relay 主接口；**并将 `odhcp6c` 由 OpenWrt 25.12 自带的 2026-06-27（`10a5222`）升级为上游 master（2026-12-11，`3f07195`，非阻塞 socket + `poll()` 主循环，保留官方 `-DUBUS=1` 构建选项）**——旧版在“上游只发 RA、无 DHCPv6 服务器”时会无限 SOLICIT 重传并阻塞在 `recvmsg`（musl `SA_RESTART` 下 SIGIO 无法中断），导致 RA 饥饿、`ra-updated` 永不触发、wan6 恒 pending、odhcpd relay 主接口失效（详见 [scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh) 中 `1a2` 小节注释）；
-- 防火墙输入 / 出站 / 转发策略全部为 ACCEPT，首启写入 `firewall.@defaults[0].fullcone='1'` 与 `tcpcca='bbr'`（注：OpenWrt 官方 firewall4 不识别 fullcone / tcpcca 选项时会忽略，系统级 BBR 由 `/etc/sysctl.d/99-custom-bbr.conf` 与 Turbo ACC 保证生效）；并写入 Turbo ACC 默认配置，保证系统级 TCP 拥塞控制默认为 BBR；
+- 防火墙输入 / 出站 / 转发策略全部为 ACCEPT；全锥形 NAT 默认启用（`firewall.@defaults[0].fullcone='1'`，由 firewall4 补丁识别并在 nat 链生成 `fullcone` 规则，配合 `kmod-nft-fullcone` 内核模块实际生效），系统级 BBR 由 `/etc/sysctl.d/99-custom-bbr.conf` 与 Turbo ACC 保证生效；并写入 Turbo ACC 默认配置，保证系统级 TCP 拥塞控制默认为 BBR；
+- 修复 Bandix 流量监控 IPv6 漏计：新增 `/etc/hotplug.d/iface/91-lan-ipv6-bandix`，WAN 获得全局 /64 地址后在 LAN 网桥（`br-lan`）补齐同前缀的 `prefix::1/64` 全局地址，使 relay 模式下的 LAN IPv6 流量可被 Bandix 识别统计；
+- 修复“网络带宽监控”页面报 `SyntaxError`：实测根因为页面初始化时 `loadOUI()` 请求外网 `raw.githubusercontent.com/.../oui.json`，在部分网络下返回 503 非 JSON 错误页触发未捕获 SyntaxError 导致整页停在“加载视图中…”；构建时修补 `display.js` 的 `loadOUI()` 不再依赖外部网络（仅影响 MAC 厂商名显示），并修补 `nlbwmon-action` 在控制套接字无响应时自动重启 `nlbwmon` 后重试；
 - 构建固件时写入 GitHub 用户名（`BUILD_OWNER`，默认 `GXLCLC`）与构建时间到 `/etc/openwrt_release`、`/usr/lib/os-release` 及登录横幅 `/etc/banner`；
 - AdGuardHome 默认配置与模板中的原有拦截清单已全部清空，预置 `https://github.com/GXLCLC/Ad-blocking-list` 推荐的 3 个拦截清单：anti-AD 命中率最高列表、海哥的清单、刘淳的拦截清单；
 - 首启设置 `smartdns.@smartdns[0].auto_set_dnsmasq='0'`，SmartDNS 默认不勾选“自动代替 DNSMasq”；
@@ -79,7 +82,7 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 2. `luci-app-ddnsto`（默认中文，含核心 `ddnsto`）
 3. `luci-app-adguardhome`（**内置 kenzok8 版本**：面板 + 核心 `adguardhome` 1.0.3 + 完整依赖，构建时将默认 Go 指向 1.27（`golang1.27` = 1.27.5）以满足其 `go >= 1.27.5` 要求；修复保存基础设置时 `enabled` 选项被误删导致服务停用、重定向失效、无法写入 `127.0.0.1#端口` 及 3000 端口无法访问的问题；默认仅预置 `GXLCLC/Ad-blocking-list` 推荐的 3 个拦截清单）
 4. `luci-app-oaf` 应用过滤（**使用 kenzok8 同一套版本**：`luci-app-oaf` + `appfilter` 服务 + `kmod-oaf` 内核模块，修复用户列表/状态加载失败）
-5. `luci-app-turboacc`（**仅保留流量分载、全锥形 NAT、BBR，已移除 SFE/Shortcut-FE**）
+5. `luci-app-turboacc`（**仅保留流量分载、全锥形 NAT、BBR，已移除 SFE/Shortcut-FE**；全锥形 NAT 由内置 `kmod-nft-fullcone` + 官方 nftables/libnftnl/firewall4 补丁实际支持，页面状态可正确显示运行中）
 6. `luci-app-mwan3`（含核心 `mwan3`；默认仅保留规则配置）
 7. `luci-theme-argon`（强制同步上游最新 **3.2.3**，配置页已内置，不再安装旧版独立 `luci-app-argon-config`）
 9. `luci-app-bandix`（流量监控，前后端 `luci-app-bandix` + `bandix`）
@@ -91,7 +94,7 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 15. `luci-app-wechatpush`
 16. `luci-app-nlbwmon`（带宽监控，含核心 `nlbwmon`）
 
-**依赖冲突策略**：保留官方内核，除文档指定的 `kmod-oaf` 外禁止引入其他外部 kmod。常规插件优先使用官方 Feeds，仅移除与 Feeds 重名的第三方副本；其中 **AdGuardHome 直接使用本仓库 `vendor/` 内置的 kenzok8 版本**（不再从上游拉取），**OAF（luci-app-oaf / appfilter / kmod-oaf）强制使用 kenzok8 完整版本**，并移除对应官方 Feeds 同名链接以避免版本混用。
+**依赖冲突策略**：保留官方内核，仅允许文档指定的 `kmod-oaf` 与全锥形 NAT 所需的 `kmod-nft-fullcone` 两个外部 kmod，禁止引入其他外部 kmod。常规插件优先使用官方 Feeds，仅移除与 Feeds 重名的第三方副本；其中 **AdGuardHome 直接使用本仓库 `vendor/` 内置的 kenzok8 版本**（不再从上游拉取），**全锥形 NAT 内核模块 `fullconenat-nft` 也内置在 `vendor/`**，**OAF（luci-app-oaf / appfilter / kmod-oaf）强制使用 kenzok8 完整版本**，并移除对应官方 Feeds 同名链接以避免版本混用。
 
 **已按要求移除的默认组件**：Design 主题、KMS 服务器（vlmcsd）、FTP 服务器（vsftpd）、IP/MAC 绑定（arpbind）、Bootstrap 主题、DDNS（`luci-app-ddns` / `ddns-scripts` / 服务商脚本及中文语言包）。
 
@@ -116,7 +119,7 @@ src-git routing  https://github.com/openwrt/routing.git;openwrt-25.12
 1. 先批量执行官方 Feeds，扫描 `.feeds-available.list` 找出缺失项；
 2. 只对缺失项启用第三方源：`kenzok8/small-package`（`main`，优先级更高）→ `kenzok8/openwrt-packages`（`master`）；
 3. 仍未找到时回退到独立维护仓库：`destan19/OpenAppFilter`、`timsaya/luci-app-bandix`、`timsaya/openwrt-bandix`；
-4. **内置/强制覆盖**：`adguardhome`、`luci-app-adguardhome` 直接从本仓库 `vendor/` 复制（核心同步上游最新 1.0.3，构建前将默认 Go 版本 `GO_DEFAULT_VERSION` 指向 1.27 以满足依赖），不再联网拉取；`luci-app-oaf`、`kmod-oaf`、`appfilter` 始终使用 `small-package` 中 kenzok8 版本；同时移除 `package/feeds` 下冲突的官方同名包链接（`luci-app-adguardhome`、`adguardhome`、`open-app-filter`）。
+4. **内置/强制覆盖**：`adguardhome`、`luci-app-adguardhome`、`fullconenat-nft` 直接从本仓库 `vendor/` 复制（AdGuardHome 核心同步上游最新 1.0.3，构建前将默认 Go 版本 `GO_DEFAULT_VERSION` 指向 1.27 以满足依赖），不再联网拉取；`luci-app-oaf`、`kmod-oaf`、`appfilter` 始终使用 `small-package` 中 kenzok8 版本；同时移除 `package/feeds` 下冲突的官方同名包链接（`luci-app-adguardhome`、`adguardhome`、`open-app-filter`）。
 
 ### 拉取与校验策略
 
@@ -130,13 +133,15 @@ src-git routing  https://github.com/openwrt/routing.git;openwrt-25.12
 - **严格编译**：[scripts/06-build.sh](scripts/06-build.sh) 使用不带 `-k` 的严格模式，任意包报错立即终止，不做“跳过失败包继续”，不重试判定成功，杜绝假成功与缺插件。
 - **DL 缓存**：工作流通过 `actions/cache` 缓存 `lede/dl`，加速重复编译。
 - **默认设置独立脚本**：密码、IP、主机名、时区、主题等全部在 [scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh)，不耦合进工作流 YAML。
-- **Turbo ACC 精简**：[scripts/04-turboacc.sh](scripts/04-turboacc.sh) 重写配置与启动脚本，删除 LuCI 页面 SFE 选项，并核查包内无 SFE/Shortcut-FE 残留。
+- **Turbo ACC 精简与全锥形 NAT 支持**：[scripts/04-turboacc.sh](scripts/04-turboacc.sh) 重写配置与启动脚本，删除 LuCI 页面 SFE 选项，并核查包内无 SFE/Shortcut-FE 残留；同时为官方 25.12 的 `libnftnl` 1.3.1、`nftables` 1.1.6、`firewall4`（b6e5157）注入全锥形 NAT 补丁（`patches/fullcone/`），配合 `vendor/fullconenat-nft` 提供的 `kmod-nft-fullcone` 在 `dstnat_<zone>` / `srcnat_<zone>`（仅 `masq` 的 WAN 等区域）生成 `meta nfproto ipv4 fullcone` 规则并跳过 IPv4 masquerade；fw4 启动时通过 `nft -c` 自动探测内核表达式是否可用，不可用时自动回退普通 masquerade（`vendor/fullconenat-nft/src` 内置上游 `nft-fullcone@07d93b6` 源码，已预应用 Linux 6.12 签名适配、端口范围/标志支持、去掉 `-Werror` 三处改动，随仓库内置不联网下载）。
+- **Bandix IPv6 统计修复**：relay 模式下 LAN 终端沿用 WAN 的 /64 前缀，但 `br-lan` 只有 `fe80::`，Bandix 通过网卡地址识别本机 IPv6 网段时会把 IPv6 流量全部当作非本网段流量漏计（实测 WAN 下行 11.6 MB 时 Bandix 仅统计 0.27 MB）。`/etc/hotplug.d/iface/91-lan-ipv6-bandix` 在 WAN `ifup/ifupdate` 后取 WAN 全局 /64 前缀，在 `br-lan` 上补齐 `prefix::1/64`（前缀变化时替换旧地址，`ifdown` 时清理），实测 WAN 下行流量统计可恢复到与接口计数一致的量级。
+- **带宽监控（nlbwmon）修复**：页面报 `SyntaxError` 的根因是上游 `display.js` 的 `loadOUI()` 在页面加载时请求 `https://raw.githubusercontent.com/jow-/oui-database/master/oui.json`，国内网络返回 503 非 JSON 错误页（XML/HTML）时 `res.json()` 抛出未捕获异常并中断 `Promise.all`；构建时把 `loadOUI()` 改为直接 `Promise.resolve()`（OUI 仅用于显示 MAC 厂商名，空数据时 `oui()` 返回 `null` 不影响流量统计）；同时修补官方 `nlbwmon-action`，在 `commit/download/periods` 前执行 `nlbw -c list` 探测，控制套接字无响应时自动 `/etc/init.d/nlbwmon restart` 后重试。
 - **OAF 完整版本**：`luci-app-oaf` 调用 ubus `fwx` 接口，必须与 kenzok8 的 `appfilter` 服务（`oafd`）配套；脚本强制使用同一套版本并移除官方 Feeds 旧版 `open-app-filter`，避免“无法获取用户列表 / 状态不显示 / 加载失败”。
 - **AdGuardHome 内置版本**：`vendor/adguardhome`（核心同步上游最新 1.0.3，构建前将默认 Go 指向 1.27 / `golang1.27` 1.27.5）与 `vendor/luci-app-adguardhome`（kenzok8 面板）随仓库一起维护，避免上游升级引入 ACL 冲突；已修复重定向保存后不生效的根因——自定义开关模板 `enable_switch.htm` 只输出 `cbid.*` 隐藏域、缺少标准 `Flag` 依赖的 `cbi.cbe.*` 存在标记，保存基础设置时 `Flag.parse` 会删除 UCI 的 `enabled` 选项，导致服务被停用（显示“未重定向”、dnsmasq 未写入 `127.0.0.1#端口`、Web 3000 端口无法访问）；现改用 `Value` + `rmempty=false/forcewrite=true` 持久化开关，并依赖 procd `procd_add_reload_trigger` 在 uci apply 后自动 reload 应用重定向，切换“作为 dnsmasq 上游服务器”会自动写入 `127.0.0.1#端口` 并设置 `noresolv=1`。
 - **SmartDNS 状态修复**：上游 `smartdns.js` 将 `Promise.all([getServiceStatus()])` 的数组结果直接当布尔值判断（数组恒为真），导致未启用也显示 RUNNING；已在构建时修补为直接返回布尔值并加数组兼容兜底。
 - **默认配置精简**：[scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh) 负责移除 Design 主题、KMS、FTP、IP/MAC 绑定、Bootstrap 主题、DDNS 默认包及 LuCI 集合对 Bootstrap 的依赖，精简 mwan3 默认配置，并设置 SmartDNS 默认不自动代替 DNSMasq、LAN/WAN IPv6（LAN RA/NDP relay、DHCPv6 disabled；WAN6 保持 `proto='dhcpv6'` + `reqaddress='try'`/`reqprefix='auto'`/`sourcefilter='0'`/`delegate='1'`，配合升级后的非阻塞 `odhcp6c` 处理仅 RA/SLAAC 上游）与网关跃点、WAN 口 `accept_ra=2` 持久化、防火墙 FullCone NAT 与 TCP CCA=BBR、系统默认 BBR。
 - **AdGuardHome 默认拦截清单**：[AdGuardHome.yaml](vendor/luci-app-adguardhome/root/etc/AdGuardHome.yaml) 与 [AdGuardHome_template.yaml](vendor/luci-app-adguardhome/root/usr/share/AdGuardHome/AdGuardHome_template.yaml) 已删除原有全部拦截清单，仅保留 3 个推荐清单：`anti-ad.net/adguard.txt`、海哥的清单（`2771936993/HG/main/hg1.txt`）、刘淳的拦截清单（`GXLCLC/Ad-blocking-list/main/adlist`）。
-- **产物校验**：[scripts/07-verify.sh](scripts/07-verify.sh) 依次校验目标镜像存在、gzip 完整性、squashfs 标识、MBR/GPT 分区容量 ≥ 2G、rootfs 镜像实际容量 ≥ 2G、全部 kmod 版本与官方内核一致、关键内核模块包齐全；任一不达标直接终止。
+- **产物校验**：[scripts/07-verify.sh](scripts/07-verify.sh) 依次校验目标镜像存在、gzip 完整性、squashfs 标识、MBR/GPT 分区容量 ≥ 2G、rootfs 镜像实际容量 ≥ 2G、全部 kmod 版本与官方内核一致、关键内核模块包齐全（含 `kmod-oaf`、`kmod-nft-fullcone`）且 `kmod-nft-fullcone` 已进入固件 manifest；任一不达标直接终止。
 - **配置增删插件**：编辑 [config/X86_64.config](config/X86_64.config)，新增 `CONFIG_PACKAGE_<包名>=y` 即启用，删除对应行即不打包；若新增插件不在 Feeds 中，需要在 [scripts/02-fetch-plugins.sh](scripts/02-fetch-plugins.sh) 的 `ENTRIES` 数组中补充候选源。
 
 ## 八、注意事项

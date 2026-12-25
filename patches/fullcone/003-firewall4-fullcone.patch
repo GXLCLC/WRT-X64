@@ -1,0 +1,100 @@
+--- a/root/etc/config/firewall
++++ b/root/etc/config/firewall
+@@ -5,6 +5,7 @@
+ 	option forward		REJECT
+ # Uncomment this line to disable ipv6 rules
+ #	option disable_ipv6	1
++	option fullcone '1'
+ 
+ config zone
+ 	option name		lan
+--- a/root/usr/share/firewall4/templates/ruleset.uc
++++ b/root/usr/share/firewall4/templates/ruleset.uc
+@@ -327,6 +327,9 @@
+ {%   for (let redirect in fw4.redirects(`dstnat_${zone.name}`)): %}
+ 		{%+ include("redirect.uc", { fw4, zone, redirect }) %}
+ {%   endfor %}
++{%   if (fw4.default_option("fullcone") && zone.masq): %}
++		{%+ include("zone-fullcone.uc", { fw4, zone }) %}
++{%   endif %}
+ {%   fw4.includes('chain-append', `dstnat_${zone.name}`) %}
+ 	}
+ 
+@@ -337,7 +340,7 @@
+ {%   for (let redirect in fw4.redirects(`srcnat_${zone.name}`)): %}
+ 		{%+ include("redirect.uc", { fw4, zone, redirect }) %}
+ {%   endfor %}
+-{%   if (zone.masq): %}
++{%   if (zone.masq && !fw4.default_option("fullcone")): %}
+ {%    for (let saddrs in zone.masq4_src_subnets): %}
+ {%     for (let daddrs in zone.masq4_dest_subnets): %}
+ 		{%+ include("zone-masq.uc", { fw4, zone, family: 4, saddrs, daddrs }) %}
+@@ -351,6 +354,9 @@
+ {%     endfor %}
+ {%    endfor %}
+ {%   endif %}
++{%   if (fw4.default_option("fullcone") && zone.masq): %}
++		{%+ include("zone-fullcone.uc", { fw4, zone }) %}
++{%   endif %}
+ {%   fw4.includes('chain-append', `srcnat_${zone.name}`) %}
+ 	}
+ 
+--- /dev/null
++++ b/root/usr/share/firewall4/templates/zone-fullcone.uc
+@@ -0,0 +1 @@
++meta nfproto ipv4 fullcone comment "!fw4: Handle {{ zone.name }} IPv4 fullcone NAT traffic"
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -490,6 +490,24 @@
+ }
+ 
+ 
++function nft_try_fullcone() {
++	let nft_test = `
++		add table inet fw4-fullcone-test;
++		add chain inet fw4-fullcone-test dstnat {
++			type nat hook prerouting priority -100; policy accept;
++			fullcone;
++		};
++		add chain inet fw4-fullcone-test srcnat {
++			type nat hook postrouting priority -100; policy accept;
++			fullcone;
++		};
++	`;
++
++	let rc = system(`/usr/sbin/nft -c '${replace(nft_test, "'", "'\\''")}' 2>/dev/null`);
++
++	return (rc == 0);
++}
++
+ return {
+ 	read_kernel_version: function() {
+ 		let fd = fs.open("/proc/version", "r"),
+@@ -1971,6 +1989,7 @@
+ 			disable_ipv6: [ "bool", null, UNSUPPORTED ],
+ 			flow_offloading: [ "bool", "0" ],
+ 			flow_offloading_hw: [ "bool", "0" ],
++			fullcone: [ "bool", "0" ],
+ 
+ 			auto_includes: [ "bool", "1" ]
+ 		});
+@@ -1980,6 +1999,9 @@
+ 
+ 		delete defs.syn_flood;
+ 
++		if (!nft_try_fullcone())
++			delete defs.fullcone;
++
+ 		this.state.defaults = defs;
+ 	},
+ 
+@@ -2208,6 +2230,9 @@
+ 		if (zone.masq || zone.masq6)
+ 			zone.dflags.snat = true;
+ 
++		if (this.state.defaults && this.state.defaults.fullcone && zone.masq)
++			zone.dflags.dnat = true;
++
+ 		if ((zone.auto_helper && !(zone.masq || zone.masq6)) || length(zone.helper)) {
+ 			zone.dflags.helper = true;
+ 

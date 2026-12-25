@@ -182,7 +182,7 @@ PY
     else
         # OpenWrt 25.12 官方 firewall.config（fw3）与 fw4 默认配置均无 fullcone 选项，
         # 不阻断构建：配置项仍由首启 uci-defaults / Turbo ACC 写入 firewall.@defaults[0]
-        warn "官方 ${FIREWALL_CFG} 未提供 fullcone 选项，跳过源文件修改（首启 uci-defaults 仍写入 fullcone='1' 兜底）"
+        warn "官方 ${FIREWALL_CFG}（fw3 配置）无 fullcone 选项，跳过该项；fw4 的默认配置由 scripts/04-turboacc.sh 注入全锥形 NAT 补丁写入 fullcone='1'"
     fi
     # 防火墙默认 TCP 拥塞控制算法 BBR
     python3 - "${FIREWALL_CFG}" <<'PY'
@@ -222,7 +222,7 @@ if m:
     open(path, "w", encoding="utf-8").write(text)
 print("firewall defaults input/output/forward -> ACCEPT")
 PY
-    log "已写入防火墙默认策略（输入/出站/转发=ACCEPT）：${FIREWALL_CFG}；fullcone / tcpcca 若官方文件未提供则仅由首启 uci-defaults 写入"
+    log "已写入防火墙默认策略（输入/出站/转发=ACCEPT）：${FIREWALL_CFG}；fullcone 由 fw4 补丁与首启 uci-defaults 写入，tcpcca 由 sysctl 实现 BBR"
 else
     warn "未找到 ${FIREWALL_CFG}，将由首启 uci-defaults 设置 firewall.@defaults[0].fullcone='1' 兜底"
 fi
@@ -269,6 +269,88 @@ exit 0
 EOF
 chmod +x package/base-files/files/etc/hotplug.d/iface/90-ipv6-wan-accept-ra
 log "已生成 WAN 口 RA 热插拔脚本：/etc/hotplug.d/iface/90-ipv6-wan-accept-ra"
+
+# Bandix IPv6 流量统计修复：relay 模式下 LAN 终端使用 WAN 的 /64 前缀，但 br-lan 自身
+# 只有 fe80:: 链路本地地址，Bandix 通过网卡地址识别本机 IPv6 网段时会漏掉全部 IPv6 流量
+# （表现为下行流量统计严重偏小）。WAN 获得全局 /64 地址后在 LAN 网桥补同前缀的
+# prefix::1/64 地址，Bandix 即可识别 LAN IPv6 网段；WAN 前缀变化时同步替换。
+mkdir -p package/base-files/files/etc/hotplug.d/iface
+cat > package/base-files/files/etc/hotplug.d/iface/91-lan-ipv6-bandix <<'EOF'
+#!/bin/sh
+# Bandix IPv6 流量统计修复：为 LAN 网桥补齐 WAN 前缀内的全局 IPv6 地址
+[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || [ "$ACTION" = "ifdown" ] || exit 0
+case "$INTERFACE" in
+    lan|wan|wan6) ;;
+    *) exit 0 ;;
+esac
+
+LAN_DEV="$(uci -q get network.lan.device 2>/dev/null)"
+case "${LAN_DEV}" in
+    ""|@*) LAN_DEV="br-lan" ;;
+esac
+STATE="/tmp/lan-bandix-ipv6.addr"
+
+cleanup_old() {
+    old="$(cat "${STATE}" 2>/dev/null)"
+    [ -n "${old}" ] || return 0
+    ip -6 addr del "${old}" dev "${LAN_DEV}" 2>/dev/null || true
+    rm -f "${STATE}"
+}
+
+if [ "$ACTION" = "ifdown" ]; then
+    cleanup_old
+    exit 0
+fi
+[ -d "/sys/class/net/${LAN_DEV}" ] || exit 0
+
+addr6_to_prefix64() {
+    awk -v a="$1" 'BEGIN{
+        n = split(a, p, "::");
+        if (n == 1) {
+            split(a, g, ":");
+        } else {
+            l = (p[1] == "") ? 0 : split(p[1], lh, ":");
+            r = (p[2] == "") ? 0 : split(p[2], rh, ":");
+            idx = 1;
+            for (i = 1; i <= l; i++) g[idx++] = lh[i];
+            for (i = 1; i <= 8 - l - r; i++) g[idx++] = "0";
+            for (i = 1; i <= r; i++) g[idx++] = rh[i];
+        }
+        printf "%s:%s:%s:%s", g[1], g[2], g[3], g[4];
+    }'
+}
+
+find_wan_global64() {
+    for d in $(uci -q get network.wan6.device 2>/dev/null) $(uci -q get network.wan.device 2>/dev/null) pppoe-wan; do
+        case "$d" in ""|@*) continue ;; esac
+        [ -d "/sys/class/net/$d" ] || continue
+        a="$(ip -6 addr show dev "$d" scope global 2>/dev/null | sed -n 's/.*inet6 \([0-9a-fA-F:]*\)\/64 .*/\1/p' | head -n 1)"
+        if [ -n "$a" ]; then
+            echo "$a"
+            return 0
+        fi
+    done
+    return 1
+}
+
+wan_addr="$(find_wan_global64)" || exit 0
+prefix="$(addr6_to_prefix64 "${wan_addr}")"
+[ -n "${prefix}" ] || exit 0
+target="${prefix}::1/64"
+
+old="$(cat "${STATE}" 2>/dev/null)"
+if [ "${old}" = "${target}" ] && ip -6 addr show dev "${LAN_DEV}" 2>/dev/null | grep -qF "inet6 ${target}"; then
+    exit 0
+fi
+if [ -n "${old}" ] && [ "${old}" != "${target}" ]; then
+    ip -6 addr del "${old}" dev "${LAN_DEV}" 2>/dev/null || true
+fi
+ip -6 addr add "${target}" dev "${LAN_DEV}" 2>/dev/null || true
+printf '%s\n' "${target}" > "${STATE}"
+exit 0
+EOF
+chmod +x package/base-files/files/etc/hotplug.d/iface/91-lan-ipv6-bandix
+log "已生成 LAN IPv6 热插拔脚本：/etc/hotplug.d/iface/91-lan-ipv6-bandix（为 br-lan 补齐 WAN 前缀内全局地址，修复 Bandix IPv6 流量漏计）"
 
 # ---------------------- 1c. 写入构建者 GitHub 名称与构建时间 ---------------------
 step "写入固件构建信息：GitHub 用户 ${BUILD_OWNER} · 构建时间 ${BUILD_TIME}"
@@ -512,6 +594,91 @@ exit 0
 EOF
 chmod +x package/base-files/files/etc/uci-defaults/99-custom-defaults
 log "已生成首启默认设置脚本：/etc/uci-defaults/99-custom-defaults（含 IPv6/防火墙/BBR/SmartDNS/Argon 默认项）"
+
+# ---------------------- 3a. 修复带宽监控 nlbwmon 控制连接异常 -------------------
+# 现象：打开“网络带宽监控”页面查询返回空数据/报错。补充防护：nlbwmon 控制套接字
+# 无响应时（进程存活但拒绝连接），nlbwmon-action 的 stdout 为空导致 JSON 解析失败；
+# 修复：执行查询前先探测控制套接字，失败则自动重启 nlbwmon 后再查询。
+step "修复带宽监控 nlbwmon 控制套接字异常导致 LuCI 页面报 SyntaxError"
+NLBW_ACTION="feeds/luci/applications/luci-app-nlbwmon/root/usr/libexec/nlbwmon-action"
+if [[ -f "${NLBW_ACTION}" ]]; then
+    python3 - "${NLBW_ACTION}" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+if "ensure_nlbwmon" not in text:
+    helper = (
+        "\n"
+        "# 控制套接字无响应时（nlbwmon 进程存活但拒绝连接）自动重启服务后再查询，\n"
+        "# 避免 action 输出为空导致 LuCI 前端 JSON 解析报 SyntaxError\n"
+        "ensure_nlbwmon() {\n"
+        "\t/usr/sbin/nlbw -c list >/dev/null 2>&1 && return 0\n"
+        "\tlogger -t nlbwmon \"control socket unavailable, restarting nlbwmon\"\n"
+        "\t/etc/init.d/nlbwmon restart >/dev/null 2>&1\n"
+        "\tsleep 1\n"
+        "\treturn 0\n"
+        "}\n"
+        "\n"
+        "case \"$1\" in\n"
+    )
+    marker = '\ncase "$1" in\n'
+    if marker not in text:
+        raise SystemExit("未在 %s 中找到 case 入口" % path)
+    text = text.replace(marker, helper, 1)
+    for branch in ("\tcommit)\n", "\tdownload)\n", "\tperiods)\n"):
+        if branch not in text:
+            raise SystemExit("未在 %s 中找到分支：%r" % (path, branch))
+        text = text.replace(branch, branch + "\t\tensure_nlbwmon\n", 1)
+    open(path, "w", encoding="utf-8").write(text)
+    print("nlbwmon-action patched:", path)
+else:
+    raise SystemExit("未找到 %s（luci-app-nlbwmon 未安装/结构异常）" % path)
+PY
+    [[ "$(grep -c 'ensure_nlbwmon' "${NLBW_ACTION}")" -ge 4 ]] \
+        || die "nlbwmon-action 自动恢复补丁写入失败：${NLBW_ACTION}"
+    log "已修补 nlbwmon-action：控制套接字无响应时自动重启 nlbwmon 并重试（避免查询返回空数据）"
+else
+    die "未找到 ${NLBW_ACTION}，无法修复带宽监控页面报错（请确认 luci-app-nlbwmon 已由官方 luci feed 提供）"
+fi
+
+# 根因（已实测复现）：display.js 的 loadOUI() 在页面加载时请求
+# https://raw.githubusercontent.com/jow-/oui-database/master/oui.json，该地址在部分网络
+# 环境下返回 503 非 JSON 错误页（如 XML），res.json() 同步抛出 SyntaxError，且 Promise.all
+# 未捕获 → 整个“网络带宽监控”页面停留在“加载视图中…”并提示 SyntaxError。
+# 修复：loadOUI() 不再依赖外部网络（仅影响 MAC 厂商名显示，不影响流量统计）。
+step "修复带宽监控页面因外网 OUI 数据库加载失败抛 SyntaxError（页面无法渲染）"
+NLBW_JS="feeds/luci/applications/luci-app-nlbwmon/htdocs/luci-static/resources/view/nlbw/display.js"
+if [[ -f "${NLBW_JS}" ]]; then
+    python3 - "${NLBW_JS}" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+if "外网 OUI 数据库" not in text:
+    new_text, n = re.subn(
+        r"\tloadOUI\(\) \{.*?\n\t\},\n",
+        "\tloadOUI() {\n"
+        "\t\t// 外网 OUI 数据库（raw.githubusercontent.com）在部分网络下不可达或返回非 JSON 错误页，\n"
+        "\t\t// 未捕获的 SyntaxError 会导致整个带宽监控页面无法渲染；这里跳过远程加载，\n"
+        "\t\t// 仅影响 MAC 厂商名显示，不影响流量统计。\n"
+        "\t\treturn Promise.resolve();\n"
+        "\t},\n",
+        text,
+        count=1,
+        flags=re.S,
+    )
+    if n != 1:
+        raise SystemExit("未在 %s 中找到 loadOUI() 定义" % path)
+    open(path, "w", encoding="utf-8").write(new_text)
+    print("display.js loadOUI patched:", path)
+PY
+    grep -q "外网 OUI 数据库" "${NLBW_JS}" \
+        || die "display.js loadOUI 补丁写入失败：${NLBW_JS}"
+    log "已修补 nlbwmon display.js：loadOUI() 不再请求外部 raw.githubusercontent.com（修复页面 SyntaxError 无法渲染）"
+else
+    die "未找到 ${NLBW_JS}，无法修复带宽监控页面 SyntaxError（请确认 luci-app-nlbwmon 已由官方 luci feed 提供）"
+fi
 
 # ---------------------- 3b. 修复 SmartDNS 状态显示误判 -------------------------
 step "修复 luci-app-smartdns 状态轮询 Bug（Promise.all 返回数组恒为真，导致未启用也显示运行中）"
@@ -768,5 +935,7 @@ log "主题：${DEFAULT_THEME} / 语言：${DEFAULT_LANG}"
 log "构建信息：GitHub 用户=${BUILD_OWNER} / 构建时间=${BUILD_TIME}"
 log "网络默认：LAN 不委派 IPv6 前缀 / 禁用 IPv6 前缀分配长度 / RA+NDP=relay、DHCPv6=disabled、移除 ra_flags；WAN 网关跃点=1；WAN 口持久 accept_ra=2（sysctl.d + hotplug + 首启）；WAN6 proto='dhcpv6'（reqaddress='try' / reqprefix='auto' / sourcefilter='0' / delegate='1'）/ DHCP 主接口=wan6 且 RA+DHCPv6+NDP=relay；odhcp6c 升级至上游 master 3f07195（2026-12-11，非阻塞 poll 主循环，修复仅 RA 上游 RA 饥饿）"
 log "主题默认：Argon 登录页品牌与侧栏一致（TypoGraphica / 1.8rem），壁纸来源=Bing"
-log "防火墙默认：输入+出站+转发=ACCEPT；fullcone / tcpcca 写入首启 uci-defaults 兜底（OpenWrt 官方 firewall4 不识别这两项时会忽略）；系统默认 TCP 拥塞控制=BBR"
+log "防火墙默认：输入+出站+转发=ACCEPT；firewall4 已打全锥形 NAT 补丁（默认 fullcone='1'，nftables fullcone 表达式 + kmod-nft-fullcone）；tcpcca 由 sysctl 实现 BBR；系统默认 TCP 拥塞控制=BBR"
+log "Bandix 修复：/etc/hotplug.d/iface/91-lan-ipv6-bandix 为 br-lan 补齐 WAN 前缀内全局 IPv6 地址（relay 模式 LAN IPv6 流量不再漏计）"
+log "带宽监控修复：nlbwmon display.js 的 loadOUI() 不再请求外网 OUI 数据库（修复页面 SyntaxError 无法渲染）；nlbwmon-action 查询前探测控制套接字，失败时自动重启 nlbwmon 并重试"
 log "AdGuardHome 默认拦截清单：仅保留 GXLCLC/Ad-blocking-list 推荐的 3 个清单"
