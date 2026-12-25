@@ -141,7 +141,9 @@ static int nft_fullcone_validate(const struct nft_ctx *ctx, const struct nft_exp
 static int nft_fullcone_init(const struct nft_ctx *ctx, const struct nft_expr *expr, const struct nlattr *const tb[])
 {
 	int err;
+#if defined(CONFIG_NF_CONNTRACK_CHAIN_EVENTS) || LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)
 	int register_ct_notifier_ret = 0;
+#endif
 	struct nft_fullcone *priv = nft_expr_priv(expr);
 	u32 plen = sizeof(((struct nf_nat_range *)NULL)->min_proto.all);
 
@@ -179,29 +181,40 @@ static int nft_fullcone_init(const struct nft_ctx *ctx, const struct nft_expr *e
 	if (module_refer_count == 1) {
 #ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
 		ct_event_notifier.notifier_call = ct_event_cb;
-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
-		ct_event_notifier.ct_event = ct_event_cb;
-		ct_event_notifier.exp_event = exp_event_cb;
-#else
-		ct_event_notifier.fcn = ct_event_cb;
-#endif
-
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0) && !defined(CONFIG_NF_CONNTRACK_CHAIN_EVENTS)
-		if (!READ_ONCE(ctx->net->ct.nf_conntrack_event_cb)) {
-			nf_conntrack_register_notifier(ctx->net, &ct_event_notifier);
-		}
-#else
 		register_ct_notifier_ret = nf_conntrack_register_notifier(ctx->net, &ct_event_notifier);
-#endif
-
 		if (register_ct_notifier_ret) {
-			/* non-zero means failure */
 			pr_warn("failed to register a conntrack notifier. Disable active GC for mappings.\n");
 		} else {
 			ct_event_notifier_registered = 1;
 			pr_debug("nft_fullcone_init(): ct_event_notifier registered\n");
 		}
-
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
+		/* Mainline kernels (>= 5.15) only support a single conntrack
+		 * event notifier per netns, and ctnetlink
+		 * (nf_conntrack_netlink) owns that slot to deliver conntrack
+		 * events to userspace (conntrack -E, nlbwmon / Bandwidth
+		 * Monitor). Registering here would either be a no-op or
+		 * overwrite the ctnetlink notifier, and unregistering on rule
+		 * teardown would clear ctnetlink's notifier - silently killing
+		 * all conntrack events and breaking flow accounting.
+		 *
+		 * Leave the slot alone and rely on the lazy cleanup in
+		 * check_mapping()/check_mapping6(), which reaps dying or
+		 * unconfirmed tuples whenever a mapping is looked up or a port
+		 * is reused.
+		 */
+		ct_event_notifier.ct_event = ct_event_cb;
+		ct_event_notifier.exp_event = exp_event_cb;
+#else
+		ct_event_notifier.fcn = ct_event_cb;
+		register_ct_notifier_ret = nf_conntrack_register_notifier(ctx->net, &ct_event_notifier);
+		if (register_ct_notifier_ret) {
+			pr_warn("failed to register a conntrack notifier. Disable active GC for mappings.\n");
+		} else {
+			ct_event_notifier_registered = 1;
+			pr_debug("nft_fullcone_init(): ct_event_notifier registered\n");
+		}
+#endif
 	}
 
 	mutex_unlock(&nf_ct_net_event_lock);
@@ -279,7 +292,11 @@ static void nft_fullcone_common_destory(const struct nft_ctx *ctx)
 	if (module_refer_count == 0) {
 		if (ct_event_notifier_registered) {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0) && !defined(CONFIG_NF_CONNTRACK_CHAIN_EVENTS)
-			nf_conntrack_unregister_notifier(ctx->net);
+			/* Only unregister when the active notifier is still
+			 * ours. If ctnetlink (re)registered in the meantime,
+			 * the slot belongs to it and must be left untouched. */
+			if (READ_ONCE(ctx->net->ct.nf_conntrack_event_cb) == &ct_event_notifier)
+				nf_conntrack_unregister_notifier(ctx->net);
 #else
 			nf_conntrack_unregister_notifier(ctx->net, &ct_event_notifier);
 #endif
