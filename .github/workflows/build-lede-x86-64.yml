@@ -159,6 +159,6 @@ jobs:
           echo "发布标签：$TAG"
           gh release create "$TAG" \
             --repo "${{ github.repository }}" \
-            --title "LEDE X86_64 固件 ${TAG}" \
+            --title "OpenWrt X86_64 固件 ${TAG}" \
             --notes-file "$OPENWRT_ROOT/release-notes.md" \
             "$OPENWRT_ROOT"/upload/*.img.gz
