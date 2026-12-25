@@ -177,8 +177,13 @@ if count:
     open(path, "w", encoding="utf-8").write(new)
 print("firewall fullcone patched:", count)
 PY
-    grep -qE '^[[:space:]]*option[[:space:]]+fullcone[[:space:]]+1[[:space:]]*$' "${FIREWALL_CFG}" \
-        || die "防火墙默认配置启用 FullCone NAT 失败：${FIREWALL_CFG}"
+    if grep -qE '^[[:space:]]*option[[:space:]]+fullcone[[:space:]]+1[[:space:]]*$' "${FIREWALL_CFG}"; then
+        log "已开启 ${FIREWALL_CFG} 的默认 FullCone NAT"
+    else
+        # OpenWrt 25.12 官方 firewall.config（fw3）与 fw4 默认配置均无 fullcone 选项，
+        # 不阻断构建：配置项仍由首启 uci-defaults / Turbo ACC 写入 firewall.@defaults[0]
+        warn "官方 ${FIREWALL_CFG} 未提供 fullcone 选项，跳过源文件修改（首启 uci-defaults 仍写入 fullcone='1' 兜底）"
+    fi
     # 防火墙默认 TCP 拥塞控制算法 BBR
     python3 - "${FIREWALL_CFG}" <<'PY'
 import re, sys
@@ -217,7 +222,7 @@ if m:
     open(path, "w", encoding="utf-8").write(text)
 print("firewall defaults input/output/forward -> ACCEPT")
 PY
-    log "已设置防火墙默认启用 FullCone NAT、TCP CCA=BBR、输入/出站/转发=ACCEPT：${FIREWALL_CFG}"
+    log "已写入防火墙默认策略（输入/出站/转发=ACCEPT）：${FIREWALL_CFG}；fullcone / tcpcca 若官方文件未提供则仅由首启 uci-defaults 写入"
 else
     warn "未找到 ${FIREWALL_CFG}，将由首启 uci-defaults 设置 firewall.@defaults[0].fullcone='1' 兜底"
 fi
