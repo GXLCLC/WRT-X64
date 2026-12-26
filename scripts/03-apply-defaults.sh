@@ -964,7 +964,7 @@ fi
 if grep -qE '\.brand \.icon *\{[^}]*display: *none' "${ARGON_CSS}"; then
     die "Argon 登录页图标仍被 CSS 隐藏，补丁未生效：${ARGON_CSS}"
 fi
-grep -q "argon.svg" "${ARGON_ICON}" || die "Argon 登录页图标文件内容异常：${ARGON_ICON}"
+grep -q "<svg" "${ARGON_ICON}" || die "Argon 登录页图标文件内容异常（非 SVG）：${ARGON_ICON}"
 grep -qE "^[[:space:]]*option[[:space:]]+online_wallpaper[[:space:]]+'bing'" "${ARGON_CFG}" \
     || die "Argon 默认壁纸来源未设置为 bing：${ARGON_CFG}"
 log "已配置 Argon 登录页品牌：显示 argon.svg 图标 + TypoGraphica 字标，默认壁纸来源=Bing"
