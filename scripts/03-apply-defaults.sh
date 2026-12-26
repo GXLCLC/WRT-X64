@@ -391,6 +391,8 @@ log "已生成 IPv6 统计热插拔脚本：/etc/hotplug.d/iface/91-lan-ipv6-pre
 # ---------------------- 1c. 写入构建者 GitHub 名称与构建时间 ---------------------
 step "写入固件构建信息：GitHub 用户 ${BUILD_OWNER} · 构建时间 ${BUILD_TIME}"
 OR_FILE="package/base-files/files/etc/openwrt_release"
+OS_FILE="package/base-files/files/usr/lib/os-release"
+
 if [[ -f "${OR_FILE}" ]]; then
     python3 - "${OR_FILE}" "${BUILD_OWNER}" "${BUILD_TIME}" <<'PY'
 import re, sys
@@ -402,11 +404,47 @@ for key, val in (("DISTRIB_BUILD_OWNER", owner), ("DISTRIB_BUILD_TIME", btime)):
     if not text.endswith("\n"):
         text += "\n"
     text += f"{key}='{val}'\n"
+
+# /etc/openwrt_release 的 DISTRIB_DESCRIPTION 同步追加作者与构建时间（保留 %D %V %C 占位符）
+def add_build_info(m):
+    prefix, value = m.group(1), m.group(2)
+    value = re.sub(r"\s+by\s+[^()]+\(Build:[^)]*\)$", "", value)
+    return f"{prefix}'{value} by {owner} (Build: {btime})'"
+
+text, n = re.subn(r"(?m)^(DISTRIB_DESCRIPTION=)'([^']*)'", add_build_info, text, count=1)
+if n != 1:
+    raise SystemExit("未在 openwrt_release 中找到 DISTRIB_DESCRIPTION 行")
 open(path, "w", encoding="utf-8").write(text)
+print("openwrt_release patched")
 PY
-    log "已写入 ${OR_FILE}：DISTRIB_BUILD_OWNER / DISTRIB_BUILD_TIME"
+    log "已写入 ${OR_FILE}：DISTRIB_BUILD_OWNER / DISTRIB_BUILD_TIME / DISTRIB_DESCRIPTION（含作者与构建时间）"
 else
-    warn "未找到 ${OR_FILE}，跳过固件版本信息写入"
+    warn "未找到 ${OR_FILE}，跳过 /etc/openwrt_release 构建信息写入"
+fi
+
+# LuCI 状态概览页「固件版本」由 ubus system board 的 release.description 提供，
+# 该字段来自 /usr/lib/os-release 的 OPENWRT_RELEASE；追加作者与构建时间。
+if [[ -f "${OS_FILE}" ]]; then
+    python3 - "${OS_FILE}" "${BUILD_OWNER}" "${BUILD_TIME}" <<'PY'
+import re, sys
+
+path, owner, btime = sys.argv[1:4]
+text = open(path, "r", encoding="utf-8").read()
+
+def add_release_info(m):
+    prefix, value = m.group(1), m.group(2)
+    value = re.sub(r"\s+by\s+[^()\"]+\(Build:[^)]*\)$", "", value)
+    return f'{prefix}"{value} by {owner} (Build: {btime})"'
+
+text, n = re.subn(r'(?m)^(OPENWRT_RELEASE=)"([^"]*)"', add_release_info, text, count=1)
+if n != 1:
+    raise SystemExit("未在 os-release 中找到 OPENWRT_RELEASE 行")
+open(path, "w", encoding="utf-8").write(text)
+print("os-release patched")
+PY
+    log "已写入 ${OS_FILE}：OPENWRT_RELEASE（状态概览「固件版本」显示作者与构建时间）"
+else
+    warn "未找到 ${OS_FILE}，跳过状态概览固件版本信息写入"
 fi
 
 BANNER_FILE="package/base-files/files/etc/banner"
@@ -419,42 +457,6 @@ else
     warn "未找到 ${BANNER_FILE}，跳过登录横幅构建信息"
 fi
 
-# 修补 default-settings 首启脚本：保留构建者/构建时间，避免覆盖 DISTRIB_DESCRIPTION
-DS_SCRIPT="package/lean/default-settings/files/zzz-default-settings"
-if [[ -f "${DS_SCRIPT}" ]]; then
-    python3 - "${DS_SCRIPT}" "${BUILD_OWNER}" "${BUILD_TIME}" <<'PY'
-import re, sys
-
-path, owner, btime = sys.argv[1:4]
-text = open(path, "r", encoding="utf-8").read()
-desc = (
-    f'echo "DISTRIB_DESCRIPTION=\'OpenWrt by {owner} (Build: {btime})\'" >> /etc/openwrt_release\n'
-    f"sed -i '/DISTRIB_BUILD_OWNER/d' /etc/openwrt_release\n"
-    f'echo "DISTRIB_BUILD_OWNER=\'{owner}\'" >> /etc/openwrt_release\n'
-    f"sed -i '/DISTRIB_BUILD_TIME/d' /etc/openwrt_release\n"
-    f'echo "DISTRIB_BUILD_TIME=\'{btime}\'" >> /etc/openwrt_release\n'
-    f"sed -i '/BUILD_OWNER=/d' /usr/lib/os-release\n"
-    f"echo 'BUILD_OWNER=\"{owner}\"' >> /usr/lib/os-release\n"
-    f"sed -i '/BUILD_TIME=/d' /usr/lib/os-release\n"
-    f"echo 'BUILD_TIME=\"{btime}\"' >> /usr/lib/os-release"
-)
-new, n = re.subn(r'(?m)^echo "DISTRIB_DESCRIPTION=.*$', lambda _m: desc, text, count=1)
-if n != 1:
-    raise SystemExit("未在 default-settings 中找到 DISTRIB_DESCRIPTION 写入行")
-# LuCI 概览页“固件版本”读取 /usr/lib/os-release 的 OPENWRT_RELEASE（description+revision），
-# 同步写入构建者与构建时间，避免只显示上游默认的发行标识 R<日期>
-release_line = (
-    f"echo 'OPENWRT_RELEASE=\"OpenWrt by {owner} (Build: {btime}) R@BUILD_DATE@\"' >> /usr/lib/os-release"
-)
-new, n2 = re.subn(r"(?m)^echo 'OPENWRT_RELEASE=.*$", lambda _m: release_line, new, count=1)
-if n2 != 1:
-    raise SystemExit("未在 default-settings 中找到 OPENWRT_RELEASE 写入行")
-open(path, "w", encoding="utf-8").write(new)
-PY
-    log "已修补首启脚本构建信息：${DS_SCRIPT}"
-else
-    warn "未找到 ${DS_SCRIPT}，跳过首启脚本构建信息修补"
-fi
 
 # ---------------------- 2. 默认 root 密码 --------------------------------------
 step "写入默认 root 密码（替换源码 etc/shadow）"
@@ -517,9 +519,11 @@ uci -q set luci.main.lang='${DEFAULT_LANG}'
 uci -q set luci.main.mediaurlbase='/luci-static/${DEFAULT_THEME}'
 uci -q commit luci
 
-# Argon 主题：壁纸来源默认设置为 Bing（30_luci-theme-argon 先执行，确保 global 节已存在）
+# Argon 主题：壁纸来源 Bing、登录页样式居中卡片、界面圆角 200%（30_luci-theme-argon 先执行，确保 global 节已存在）
 if uci -q get argon.@global[0] >/dev/null 2>&1; then
     uci -q set argon.@global[0].online_wallpaper='bing'
+    uci -q set argon.@global[0].login_style='centered'
+    uci -q set argon.@global[0].radius_scale='2'
     uci -q commit argon
 fi
 
@@ -898,8 +902,8 @@ else
     warn "未找到 ${SD_JS}，跳过 SmartDNS 表格与默认端口修复"
 fi
 
-# ---------------------- 3c. Argon 登录页品牌样式与默认壁纸 ---------------------
-step "配置 Argon 登录页品牌（显示 argon.svg 图标 + TypoGraphica 字标）并将默认壁纸来源设为 Bing"
+# ---------------------- 3c. Argon 登录页品牌 / 居中卡片 / 圆角 200% / 默认壁纸 -----
+step "配置 Argon 主题：登录页居中卡片、界面圆角 200%、显示 argon.svg 图标 + TypoGraphica 字标、壁纸来源 Bing"
 ARGON_DIR="package/custom/luci-theme-argon"
 ARGON_CSS="${ARGON_DIR}/htdocs/luci-static/argon/css/base.css"
 ARGON_CFG="${ARGON_DIR}/root/etc/config/argon"
@@ -945,15 +949,27 @@ if marker not in css:
 else:
     print("argon login brand css already patched")
 
-# 2) 包默认配置：壁纸来源设为 bing
+# 2) 包默认配置：壁纸来源 bing、登录页样式居中卡片（centered）、界面圆角 200%（radius_scale=2）
 cfg = open(cfg_path, "r", encoding="utf-8").read()
-cfg, n_wp = re.subn(
-    r"(?m)^([ \t]*option[ \t]+online_wallpaper[ \t]+)'none'",
-    r"\1'bing'",
-    cfg,
-)
+
+def set_option(text, key, value):
+    pat = rf"(?m)^([ \t]*option[ \t]+{re.escape(key)}[ \t]+)\S+"
+    new, n = re.subn(pat, lambda m: f"{m.group(1)}'{value}'", text)
+    if n == 0:
+        new, n = re.subn(
+            r"(?m)^(config[ \t]+global[ \t]*\n)",
+            lambda m: m.group(1) + f"\toption {key} '{value}'\n",
+            text,
+            count=1,
+        )
+    if n == 0:
+        raise SystemExit(f"无法在 Argon 默认配置中设置 {key}")
+    return new
+
+for key, value in (("online_wallpaper", "bing"), ("login_style", "centered"), ("radius_scale", "2")):
+    cfg = set_option(cfg, key, value)
 open(cfg_path, "w", encoding="utf-8").write(cfg)
-print("argon default online_wallpaper patched:", n_wp)
+print("argon default config patched: online_wallpaper=bing login_style=centered radius_scale=2")
 PY
 
 grep -q "custom: Argon login brand icon (argon.svg) + TypoGraphica wordmark" "${ARGON_CSS}" \
@@ -967,7 +983,72 @@ fi
 grep -q "<svg" "${ARGON_ICON}" || die "Argon 登录页图标文件内容异常（非 SVG）：${ARGON_ICON}"
 grep -qE "^[[:space:]]*option[[:space:]]+online_wallpaper[[:space:]]+'bing'" "${ARGON_CFG}" \
     || die "Argon 默认壁纸来源未设置为 bing：${ARGON_CFG}"
-log "已配置 Argon 登录页品牌：显示 argon.svg 图标 + TypoGraphica 字标，默认壁纸来源=Bing"
+grep -qE "^[[:space:]]*option[[:space:]]+login_style[[:space:]]+'centered'" "${ARGON_CFG}" \
+    || die "Argon 登录页样式未设置为居中卡片（centered）：${ARGON_CFG}"
+grep -qE "^[[:space:]]*option[[:space:]]+radius_scale[[:space:]]+'2'" "${ARGON_CFG}" \
+    || die "Argon 界面圆角未设置为 200%（radius_scale=2）：${ARGON_CFG}"
+log "已配置 Argon：登录页居中卡片、界面圆角 200%、显示 argon.svg 图标 + TypoGraphica 字标、壁纸来源=Bing"
+
+# ---------------------- 3d. OAF 行为管理默认关闭 TCP 连接重置 / 应用过滤 / 上网控制 -----
+step "设置 OAF 行为管理默认值：TCP 连接重置=关、应用过滤=关、上网控制=关"
+OAF_INIT="package/custom/open-app-filter/files/appfilter.init"
+[[ -f "${OAF_INIT}" ]] || die "未找到 OAF 初始化脚本：${OAF_INIT}（请确认步骤二已拉取 appfilter）"
+python3 - "${OAF_INIT}" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+repls = [
+    (r"(?m)^(\s*option\s+tcp_rst\s+)'1'", r"\1'0'"),
+    (r"(?ms)(config appfilter appfilter\n\s*option enable )1\b", r"\g<1>0"),
+    (r"(?ms)(config macfilter macfilter\n\s*option enable )1\b", r"\g<1>0"),
+    (r"(?ms)(ensure_config_file /etc/config/macfilter <<'EOF'\nconfig global 'global'\n\s*option enable )'1'", r"\g<1>'0'"),
+]
+for pat, repl in repls:
+    text, n = re.subn(pat, repl, text)
+    if n != 1:
+        raise SystemExit(f"appfilter.init 默认值补丁匹配异常（期望 1 处，实际 {n}）：{pat}")
+open(path, "w", encoding="utf-8", newline="\n").write(text)
+print("appfilter.init defaults patched: tcp_rst=0 appfilter=0 macfilter=0")
+PY
+grep -qE "option[[:space:]]+tcp_rst[[:space:]]+'0'" "${OAF_INIT}" || die "OAF 默认未关闭 TCP 连接重置：${OAF_INIT}"
+if grep -qE "option[[:space:]]+tcp_rst[[:space:]]+'1'" "${OAF_INIT}"; then
+    die "OAF 仍默认开启 TCP 连接重置：${OAF_INIT}"
+fi
+if grep -A1 -E "config appfilter appfilter" "${OAF_INIT}" | grep -qE "option enable 1"; then
+    die "OAF 仍默认开启应用过滤：${OAF_INIT}"
+fi
+if grep -A1 -E "config macfilter macfilter" "${OAF_INIT}" | grep -qE "option enable 1"; then
+    die "OAF 仍默认开启上网控制：${OAF_INIT}"
+fi
+if grep -A1 -E "config global 'global'" "${OAF_INIT}" | grep -qE "option enable '1'"; then
+    die "macfilter 全局开关仍默认开启：${OAF_INIT}"
+fi
+log "OAF 默认已关闭：TCP 连接重置=0、应用过滤=0、上网控制=0"
+
+# ---------------------- 3e. 修复 DDNSTO 页面宽度被限制（未铺满页面） ---------------
+step "修复 DDNSTO 页面宽度：移除内部 max-w-5xl（1024px）宽度限制，使页面铺满 LuCI 内容区"
+DDNSTO_JS="package/custom/luci-app-ddnsto/root/www/luci-static/ddnsto/index.js"
+[[ -f "${DDNSTO_JS}" ]] || die "未找到 DDNSTO 前端脚本：${DDNSTO_JS}（请确认步骤二已拉取 luci-app-ddnsto）"
+python3 - "${DDNSTO_JS}" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+old = ".max-w-5xl{max-width:var(--container-5xl)}"
+new = ".max-w-5xl{max-width:none}"
+if old in text:
+    text = text.replace(old, new, 1)
+    open(path, "w", encoding="utf-8").write(text)
+    print("ddnsto max-width cap removed")
+elif new in text:
+    print("ddnsto max-width cap already removed")
+else:
+    raise SystemExit("未在 DDNSTO 前端脚本中找到 .max-w-5xl 宽度样式")
+PY
+grep -qF ".max-w-5xl{max-width:none}" "${DDNSTO_JS}" || die "DDNSTO 页面宽度修复未生效：${DDNSTO_JS}"
+log "DDNSTO 页面已铺满内容区（.max-w-5xl 最大宽度限制由 64rem 改为 none）"
+
 
 # ---------------------- 4. 移除官方默认包中不需要的组件 ------------------------
 step "从官方默认包清单移除 Design 主题 / KMS / FTP / IP-MAC 绑定 / Bootstrap 主题 / DDNS"
@@ -1078,12 +1159,14 @@ fi
 log "主机名：${FW_HOSTNAME}"
 log "时区：${TZ_NAME}（${TZ_CODE}）"
 log "主题：${DEFAULT_THEME} / 语言：${DEFAULT_LANG}"
-log "构建信息：GitHub 用户=${BUILD_OWNER} / 构建时间=${BUILD_TIME}"
+log "构建信息：GitHub 用户=${BUILD_OWNER} / 构建时间=${BUILD_TIME}（状态概览固件版本同步显示）"
 log "网络默认：LAN 不委派 IPv6 前缀 / 禁用 IPv6 前缀分配长度 / RA+NDP=relay、DHCPv6=disabled、移除 ra_flags；WAN 网关跃点=1；WAN 口持久 accept_ra=2（sysctl.d + hotplug + 首启）；WAN6 proto='dhcpv6'（reqaddress='try' / reqprefix='auto' / sourcefilter='0' / delegate='1'）/ DHCP 主接口=wan6 且 RA+DHCPv6+NDP=relay；odhcp6c 升级至上游 master 3f07195（2026-12-11，非阻塞 poll 主循环，修复仅 RA 上游 RA 饥饿）"
-log "主题默认：Argon 登录页品牌显示 argon.svg 图标 + TypoGraphica 字标（1.8rem），壁纸来源=Bing"
+log "主题默认：Argon 登录页样式=居中卡片、界面圆角=200%、品牌显示 argon.svg 图标 + TypoGraphica 字标（1.8rem）、壁纸来源=Bing"
 log "防火墙默认：输入+出站+转发=ACCEPT；firewall4 已打全锥形 NAT 补丁（默认 fullcone='1'，nftables fullcone 表达式 + kmod-nft-fullcone）；tcpcca 由 sysctl 实现 BBR；系统默认 TCP 拥塞控制=BBR"
 log "IPv6 统计修复：/etc/hotplug.d/iface/91-lan-ipv6-prefix 按 WAN IPv6 前缀维护 br-lan 全局 /64 并重载 nlbwmon（Bandix 识别 LAN IPv6 网段 + nlbwmon 统计 IPv6 流量）"
 log "带宽监控修复：nlbwmon display.js 的 loadOUI() 不再请求外网 OUI 数据库（修复页面 SyntaxError 无法渲染）；nlbwmon-action 查询前探测控制套接字，失败时自动重启 nlbwmon 并重试；nlbwmon init 自动追加 WAN IPv6 /64 本地子网（修复 IPv6 流量漏计）"
 log "SmartDNS 默认：域名预加载=1 / 缓存过期服务=0 / 缓存大小=7777777 / 持久化缓存=0 / 域名 TTL 最小=120 最大=3600；nlbwmon 刷新间隔=30s"
 log "AdGuardHome 默认：无自定义域名（rewrites=[]）；EDNS 客户端子网=开、DNSSEC=开、缓存大小=7777777 字节、覆盖最小 TTL=120s、覆盖最大 TTL=3600s、乐观缓存=关"
 log "AdGuardHome 默认拦截清单：仅保留 GXLCLC/Ad-blocking-list 推荐的 3 个清单"
+log "OAF 默认：TCP 连接重置=关 / 应用过滤=关 / 上网控制=关"
+log "DDNSTO 页面：移除 1024px 宽度限制，铺满 LuCI 内容区"

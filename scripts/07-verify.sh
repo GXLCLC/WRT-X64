@@ -274,9 +274,11 @@ COMMIT="$(git -C "${OPENWRT_ROOT}" rev-parse --short HEAD 2>/dev/null || echo un
     echo "- 默认配置：LAN 不委派 IPv6 前缀且禁用 IPv6 前缀分配长度，RA/NDP 为中继模式、DHCPv6 关闭并移除 ra_flags；WAN 网关跃点为 1，WAN 接口（X86 默认 eth1）持久开启 accept_ra=2（sysctl.d 90 + iface hotplug + 首启兜底）；WAN6 保持 proto='dhcpv6' 并写入 reqaddress='try' / reqprefix='auto' / sourcefilter='0' / delegate='1'，并已将 odhcp6c 由 25.12 自带 2026-06-27 升级至上游 master 2026-12-11（非阻塞 poll 主循环，修复仅 RA 上游时 RA 饥饿导致 wan6 pending / 中继不生效），DHCP 服务器 IPv6 设置勾选指定主接口（dhcp.wan6: ignore=1 / master=1 / ra+dhcpv6+ndp=relay）；防火墙默认启用 FullCone NAT、TCP CCA 默认 BBR、输入/出站/转发全部 ACCEPT；WOL 已预装后端 etherwake / wakeonlan。"
     echo "- Bandix 流量监控修复：新增 /etc/hotplug.d/iface/91-lan-ipv6-prefix，按 IPv6 默认路由动态维护 br-lan 上的 WAN /64 前缀（prefix::1/64），使 relay 模式下的 LAN IPv6 流量可被 Bandix 正常识别统计（含多 WAN/WAN6 接口命名）。"
     echo "- 带宽监控（nlbwmon）修复：display.js 的 loadOUI() 不再请求外网 OUI 数据库（此前 raw.githubusercontent.com 返回非 JSON 错误页会抛未捕获 SyntaxError 导致整页无法渲染）；nlbwmon-action 查询前探测控制套接字，异常时自动重启 nlbwmon 并重试；修补 nlbwmon init 自动将当前 WAN IPv6 /64 前缀加入本地子网（修复此前 IPv6 流量整体漏计导致统计显著小于 Bandix），默认刷新间隔 30s。"
-    echo "- 固件元数据与登录横幅已写入构建者 GitHub 名称与构建时间。"
-    echo "- Argon 主题已同步上游 3.2.3（配置页已内置）：登录页品牌显示 argon.svg 图标 + TypoGraphica 字标（1.8rem），壁纸来源默认 Bing；SmartDNS 默认本地端口 6053，预置阿里/腾讯/114/Cloudflare 四个 UDP 上游，高级设置默认：域名预加载开、缓存过期服务关、缓存大小 7777777、持久化缓存关、域名 TTL 120~3600。"
+    echo "- 固件元数据与登录横幅已写入构建者 GitHub 名称与构建时间；状态概览页面「固件版本」同步显示作者与构建时间（DISTRIB_DESCRIPTION 追加 by 作者 (Build: 时间)）。"
+    echo "- Argon 主题已同步上游 3.2.3（配置页已内置）：登录页样式默认居中卡片、界面圆角默认 200%（radius_scale=2）、登录页品牌显示 argon.svg 图标 + TypoGraphica 字标（1.8rem）、壁纸来源默认 Bing；SmartDNS 默认本地端口 6053，预置阿里/腾讯/114/Cloudflare 四个 UDP 上游，高级设置默认：域名预加载开、缓存过期服务关、缓存大小 7777777、持久化缓存关、域名 TTL 120~3600。"
     echo "- AdGuardHome 默认仅预置 GXLCLC/Ad-blocking-list 推荐的 3 个拦截清单；DNS 配置默认：无自定义域名（rewrites 为空）、EDNS 客户端子网开、DNSSEC 开、缓存大小 7777777 字节、覆盖最小 TTL 120s / 最大 TTL 3600s、乐观缓存关。"
+    echo "- OAF 行为管理默认设置：TCP 连接重置=关闭、应用过滤=关闭、上网控制=关闭（首次生成 /etc/config/fwx 即为关闭状态）。"
+    echo "- DDNSTO 页面展示优化：移除前端内部 1024px（max-w-5xl）最大宽度限制，使 DDNSTO 远程控制页面铺满 LuCI 内容区。"
     echo "- 默认密码为空，公网使用请首次登录后立即设置密码。"
 } > release-notes.md
 
