@@ -1,4 +1,4 @@
-name: LEDE X86_64 固件自动编译
+name: OpenWrt X86_64 固件自动编译
 
 # ==============================================================================
 # 触发方式：仅支持手动触发（workflow_dispatch），已关闭所有自动触发
@@ -150,7 +150,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: LEDE-X86_64-固件
+          name: OpenWrt-X86_64-固件
           path: ${{ env.OPENWRT_ROOT }}/upload/*.img.gz
           if-no-files-found: error
 
@@ -162,7 +162,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cd "$BUILDER_ROOT"
-          TAG="LEDE-x86_64-$(date '+%Y%m%d-%H%M%S')"
+          TAG="OpenWrt-x86_64-$(date '+%Y%m%d-%H%M%S')"
           echo "发布标签：$TAG"
           gh release create "$TAG" \
             --repo "${{ github.repository }}" \

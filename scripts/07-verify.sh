@@ -226,7 +226,7 @@ fi
 COMMIT="$(git -C "${OPENWRT_ROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
 {
-    echo "## LEDE X86_64 自动编译固件"
+    echo "## OpenWrt X86_64 自动编译固件"
     echo
     echo "| 项目 | 值 |"
     echo "|---|---|"

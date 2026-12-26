@@ -428,7 +428,7 @@ import re, sys
 path, owner, btime = sys.argv[1:4]
 text = open(path, "r", encoding="utf-8").read()
 desc = (
-    f'echo "DISTRIB_DESCRIPTION=\'LEDE by {owner} (Build: {btime})\'" >> /etc/openwrt_release\n'
+    f'echo "DISTRIB_DESCRIPTION=\'OpenWrt by {owner} (Build: {btime})\'" >> /etc/openwrt_release\n'
     f"sed -i '/DISTRIB_BUILD_OWNER/d' /etc/openwrt_release\n"
     f'echo "DISTRIB_BUILD_OWNER=\'{owner}\'" >> /etc/openwrt_release\n'
     f"sed -i '/DISTRIB_BUILD_TIME/d' /etc/openwrt_release\n"
@@ -442,9 +442,9 @@ new, n = re.subn(r'(?m)^echo "DISTRIB_DESCRIPTION=.*$', lambda _m: desc, text, c
 if n != 1:
     raise SystemExit("未在 default-settings 中找到 DISTRIB_DESCRIPTION 写入行")
 # LuCI 概览页“固件版本”读取 /usr/lib/os-release 的 OPENWRT_RELEASE（description+revision），
-# 同步写入构建者与构建时间，避免只显示上游默认的 LEDE R<日期>
+# 同步写入构建者与构建时间，避免只显示上游默认的发行标识 R<日期>
 release_line = (
-    f"echo 'OPENWRT_RELEASE=\"LEDE by {owner} (Build: {btime}) R@BUILD_DATE@\"' >> /usr/lib/os-release"
+    f"echo 'OPENWRT_RELEASE=\"OpenWrt by {owner} (Build: {btime}) R@BUILD_DATE@\"' >> /usr/lib/os-release"
 )
 new, n2 = re.subn(r"(?m)^echo 'OPENWRT_RELEASE=.*$", lambda _m: release_line, new, count=1)
 if n2 != 1:
@@ -477,7 +477,7 @@ SHADOW="package/base-files/files/etc/shadow"
                   'nobody:*:0:0:99999:7:::'
 } > "${SHADOW}"
 
-# 移除 LEDE default-settings 启动脚本中强制写入 root 密码哈希的逻辑，确保空密码在首次启动后仍生效
+# 移除 default-settings 启动脚本中强制写入 root 密码哈希的逻辑，确保空密码在首次启动后仍生效
 DS_SCRIPT="package/lean/default-settings/files/zzz-default-settings"
 if [[ -f "${DS_SCRIPT}" ]]; then
     sed -i '/\/etc\/shadow/d' "${DS_SCRIPT}"

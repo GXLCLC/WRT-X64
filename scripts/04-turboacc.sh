@@ -151,12 +151,12 @@ step "注入 Linux 6.18 flowtable 桥接出向修复补丁（避免软件流量�
 X86_KVER_PATCHVER="$(awk -F':=' '/^[[:space:]]*KERNEL_PATCHVER[[:space:]]*:=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' target/linux/x86/Makefile 2>/dev/null || true)"
 if [[ "${X86_KVER_PATCHVER}" == "6.18" ]]; then
     X86_PATCH_DIR="target/linux/x86/patches-6.18"
-    LEDE_FT_PATCH="target/linux/generic/pending-6.18/699-netfilter-flowtable-set-out-ifindex-when-the-forward.patch"
-    if [[ ! -f "${LEDE_FT_PATCH}" ]]; then
-        warn "未找到 ${LEDE_FT_PATCH}，跳过 flowtable 桥接出向补丁（请确认 LEDE 6.18 内核是否已自行修复）"
-    elif ! grep -q 'route->tuple\[dir\]\.out\.ifindex = info\.outdev->ifindex;' "${LEDE_FT_PATCH}" \
-         || ! grep -q 'nft_flowtable_find_dev(info\.indev, ft)' "${LEDE_FT_PATCH}"; then
-        die "LEDE 6.18 flowtable 补丁（699）内容已变化，请重新核对 Bandix 出向修复补丁"
+    OPENWRT_FT_PATCH="target/linux/generic/pending-6.18/699-netfilter-flowtable-set-out-ifindex-when-the-forward.patch"
+    if [[ ! -f "${OPENWRT_FT_PATCH}" ]]; then
+        warn "未找到 ${OPENWRT_FT_PATCH}，跳过 flowtable 桥接出向补丁（请确认 OpenWrt 6.18 内核是否已自行修复）"
+    elif ! grep -q 'route->tuple\[dir\]\.out\.ifindex = info\.outdev->ifindex;' "${OPENWRT_FT_PATCH}" \
+         || ! grep -q 'nft_flowtable_find_dev(info\.indev, ft)' "${OPENWRT_FT_PATCH}"; then
+        die "OpenWrt 6.18 flowtable 补丁（699）内容已变化，请重新核对 Bandix 出向修复补丁"
     else
         mkdir -p "${X86_PATCH_DIR}"
         cat > "${X86_PATCH_DIR}/104-netfilter-flowtable-keep-route-dev-on-neigh-xmit.patch" <<'EOF'

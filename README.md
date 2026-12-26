@@ -22,7 +22,7 @@
 
 ```
 .
-├── .github/workflows/build-lede-x86-64.yml   # 工作流（仅 workflow_dispatch，每步中文注释）
+├── .github/workflows/build-openwrt-x86-64.yml # 工作流（仅 workflow_dispatch，每步中文注释）
 ├── config/X86_64.config                      # 插件、驱动、镜像配置（增删插件改这里）
 ├── vendor/                                   # 内置软件包：adguardhome / luci-app-adguardhome / fullconenat-nft（含源码，不联网拉取）与 argon/argon.svg 登录页图标
 ├── patches/fullcone/                         # 官方 25.12 包全锥形 NAT 补丁（libnftnl / nftables / firewall4）
@@ -40,12 +40,12 @@
 
 ## 三、使用方法
 
-1. Fork 或使用本仓库；进入 **Actions → LEDE X86_64 固件自动编译 → Run workflow** 手动触发。
+1. Fork 或使用本仓库；进入 **Actions → OpenWrt X86_64 固件自动编译 → Run workflow** 手动触发。
    - 可选输入 **LAN IP（`lan_ip`）**：填写固件默认后台地址，格式 `192.168.xx.xx`，留空使用默认 `192.168.2.1`；脚本会校验格式与主机位（不能为 `.0`/`.255`）。
 2. 工作流固定拉取 `openwrt/openwrt` 的 `openwrt-25.12` 分支，全程无人值守。
 3. 编译成功后：
-   - **GitHub Release**：自动创建 `LEDE-x86_64-<时间戳>`，上传所有 `img.gz`（文件名前带时间戳），说明中包含内核版本、固件版本、默认 IP/密码/主题/时区、SHA256 及纯净插件清单（不展示 kmod）。
-   - **Artifacts**：`LEDE-X86_64-固件`（仅 `img.gz`，其余产物全部过滤）。
+   - **GitHub Release**：自动创建 `OpenWrt-x86_64-<时间戳>`，上传所有 `img.gz`（文件名前带时间戳），说明中包含内核版本、固件版本、默认 IP/密码/主题/时区、SHA256 及纯净插件清单（不展示 kmod）。
+   - **Artifacts**：`OpenWrt-X86_64-固件`（仅 `img.gz`，其余产物全部过滤）。
 4. 编译失败时只上传 `ERROR-失败日志`（`build-error.log`），包含缺失依赖、路径错误、分支异常、模块冲突等精准定位信息，不上传完整编译日志。
 
 ## 四、默认设置自定义
@@ -133,7 +133,7 @@ src-git routing  https://github.com/openwrt/routing.git;openwrt-25.12
 ## 七、关键实现说明
 
 - **严格编译**：[scripts/06-build.sh](scripts/06-build.sh) 使用不带 `-k` 的严格模式，任意包报错立即终止，不做“跳过失败包继续”，不重试判定成功，杜绝假成功与缺插件。
-- **DL 缓存**：工作流通过 `actions/cache` 缓存 `lede/dl`，加速重复编译。
+- **DL 缓存**：工作流通过 `actions/cache` 缓存 OpenWrt 源码的 `dl/` 目录，加速重复编译。
 - **默认设置独立脚本**：密码、IP、主机名、时区、主题等全部在 [scripts/03-apply-defaults.sh](scripts/03-apply-defaults.sh)，不耦合进工作流 YAML。
 - **Turbo ACC 精简与全锥形 NAT 支持**：[scripts/04-turboacc.sh](scripts/04-turboacc.sh) 重写配置与启动脚本，删除 LuCI 页面 SFE 选项，并核查包内无 SFE/Shortcut-FE 残留；同时为官方 25.12 的 `libnftnl` 1.3.1、`nftables` 1.1.6、`firewall4`（b6e5157）注入全锥形 NAT 补丁（`patches/fullcone/`），配合 `vendor/fullconenat-nft` 提供的 `kmod-nft-fullcone` 在 `dstnat_<zone>` / `srcnat_<zone>`（仅 `masq` 的 WAN 等区域）生成 `meta nfproto ipv4 fullcone` 规则并跳过 IPv4 masquerade；fw4 启动时通过 `nft -c` 自动探测内核表达式是否可用，不可用时自动回退普通 masquerade（`vendor/fullconenat-nft/src` 内置上游 `nft-fullcone@07d93b6` 源码，已预应用 Linux 6.12 签名适配、端口范围/标志支持、去掉 `-Werror` 三处改动，随仓库内置不联网下载）。
 - **Bandix IPv6 统计修复**：relay 模式下 LAN 终端沿用 WAN 的 /64 前缀，但 `br-lan` 只有 `fe80::`，Bandix 通过网卡地址识别本机 IPv6 网段时会把 IPv6 流量漏计。`/etc/hotplug.d/iface/91-lan-ipv6-prefix` 按当前 IPv6 默认路由的 `from <prefix>/64`（及默认路由设备全局 /64 兜底）动态维护 `br-lan` 上的 `prefix::1/64`，前缀变化时替换旧地址，并在变更后重载 nlbwmon；不依赖 `wan6`/`wan` 固定接口名，适配多 WAN、双栈（如 `wan2v6`）场景。
