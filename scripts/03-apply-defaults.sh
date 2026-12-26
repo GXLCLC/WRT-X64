@@ -8,7 +8,7 @@ source "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 enter_source
 
 # ------------------------------ 可自定义参数 -----------------------------------
-LAN_IP="${LAN_IP:-192.168.2.1}"          # 默认后台 IP
+LAN_IP="${LAN_IP:-192.168.2.1}"          # 默认后台 IP（可由工作流输入 LAN_IP 覆盖）
 ROOT_PASSWORD="${ROOT_PASSWORD:-}"        # 默认 root 密码（留空 = 首次登录无需密码）
 FW_HOSTNAME="${FW_HOSTNAME:-OpenWrt}"     # 默认主机名
 TZ_NAME="${TZ_NAME:-Asia/Shanghai}"       # 时区名称
@@ -17,6 +17,22 @@ DEFAULT_THEME="${DEFAULT_THEME:-argon}"   # 默认 LuCI 主题（Argon）
 DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"     # 默认 LuCI 语言（简体中文）
 BUILD_OWNER="${BUILD_OWNER:-GXLCLC}"      # 构建者 GitHub 用户名（写入固件元数据与横幅）
 BUILD_TIME="$(date '+%Y-%m-%d %H:%M:%S %Z')"  # 构建时间（工作流 TZ=Asia/Shanghai）
+
+# 校验 LAN IP（工作流可选输入）：仅允许 192.168.xx.xx，且主机位不能为 0/255
+if [[ ! "${LAN_IP}" =~ ^192\.168\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || \
+   ! python3 - "${LAN_IP}" <<'PY'
+import ipaddress, sys
+try:
+    ipaddress.IPv4Address(sys.argv[1])
+except Exception:
+    raise SystemExit(1)
+o = sys.argv[1].split(".")
+if o[:2] != ["192", "168"] or int(o[3]) in (0, 255):
+    raise SystemExit(1)
+PY
+then
+    die "LAN_IP 格式非法：${LAN_IP}（要求 192.168.xx.xx，如 192.168.2.1；主机位不能为 0 或 255）"
+fi
 
 # ---------------------- 1. 网络 / 主机名 / 时区 --------------------------------
 step "写入默认后台 IP、主机名与时区（源码 config_generate）"
@@ -270,44 +286,31 @@ EOF
 chmod +x package/base-files/files/etc/hotplug.d/iface/90-ipv6-wan-accept-ra
 log "已生成 WAN 口 RA 热插拔脚本：/etc/hotplug.d/iface/90-ipv6-wan-accept-ra"
 
-# Bandix IPv6 流量统计修复：relay 模式下 LAN 终端使用 WAN 的 /64 前缀，但 br-lan 自身
-# 只有 fe80:: 链路本地地址，Bandix 通过网卡地址识别本机 IPv6 网段时会漏掉全部 IPv6 流量
-# （表现为下行流量统计严重偏小）。WAN 获得全局 /64 地址后在 LAN 网桥补同前缀的
-# prefix::1/64 地址，Bandix 即可识别 LAN IPv6 网段；WAN 前缀变化时同步替换。
+# IPv6 流量统计修复：relay 模式下 LAN 终端使用 WAN 的 /64 前缀，但 br-lan 自身默认
+# 只有 fe80:: 链路本地地址。Bandix 依赖 br-lan 地址识别 LAN IPv6 网段，缺失时 IPv6
+# 流量不会计入；nlbwmon 也需要该前缀作为本地子网才会统计 IPv6 流量（其 init 脚本由
+# 下文自动注入当前 WAN IPv6 前缀）。本脚本按 IPv6 默认路由源前缀/默认路由设备上的
+# 全局 /64 前缀，为 br-lan 补齐 prefix::1/64 地址；前缀变化时替换旧地址并重载 nlbwmon。
 mkdir -p package/base-files/files/etc/hotplug.d/iface
-cat > package/base-files/files/etc/hotplug.d/iface/91-lan-ipv6-bandix <<'EOF'
+cat > package/base-files/files/etc/hotplug.d/iface/91-lan-ipv6-prefix <<'EOF'
 #!/bin/sh
-# Bandix IPv6 流量统计修复：为 LAN 网桥补齐 WAN 前缀内的全局 IPv6 地址
+# 同步 br-lan 的全局 IPv6 /64 地址（WAN 前缀变化时自动更新；Bandix + nlbwmon IPv6 统计依赖）
 [ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || [ "$ACTION" = "ifdown" ] || exit 0
-case "$INTERFACE" in
-    lan|wan|wan6) ;;
-    *) exit 0 ;;
-esac
 
 LAN_DEV="$(uci -q get network.lan.device 2>/dev/null)"
 case "${LAN_DEV}" in
     ""|@*) LAN_DEV="br-lan" ;;
 esac
-STATE="/tmp/lan-bandix-ipv6.addr"
-
-cleanup_old() {
-    old="$(cat "${STATE}" 2>/dev/null)"
-    [ -n "${old}" ] || return 0
-    ip -6 addr del "${old}" dev "${LAN_DEV}" 2>/dev/null || true
-    rm -f "${STATE}"
-}
-
-if [ "$ACTION" = "ifdown" ]; then
-    cleanup_old
-    exit 0
-fi
 [ -d "/sys/class/net/${LAN_DEV}" ] || exit 0
 
-addr6_to_prefix64() {
-    awk -v a="$1" 'BEGIN{
-        n = split(a, p, "::");
+STATE="/tmp/lan-ipv6-prefix.list"
+NEW="${STATE}.new"
+
+ipv6_prefix64() {
+    echo "$1" | awk '{
+        n = split($0, p, "::");
         if (n == 1) {
-            split(a, g, ":");
+            split($0, g, ":");
         } else {
             l = (p[1] == "") ? 0 : split(p[1], lh, ":");
             r = (p[2] == "") ? 0 : split(p[2], rh, ":");
@@ -320,37 +323,70 @@ addr6_to_prefix64() {
     }'
 }
 
-find_wan_global64() {
-    for d in $(uci -q get network.wan6.device 2>/dev/null) $(uci -q get network.wan.device 2>/dev/null) pppoe-wan; do
-        case "$d" in ""|@*) continue ;; esac
-        [ -d "/sys/class/net/$d" ] || continue
-        a="$(ip -6 addr show dev "$d" scope global 2>/dev/null | sed -n 's/.*inet6 \([0-9a-fA-F:]*\)\/64 .*/\1/p' | head -n 1)"
-        if [ -n "$a" ]; then
-            echo "$a"
-            return 0
-        fi
-    done
-    return 1
+collect_prefixes() {
+    {
+        # 1) 默认 IPv6 路由上的源前缀（odhcp6c 生成的 default from <prefix>/64 via ...）
+        ip -6 route show default 2>/dev/null | awk '{
+            for (i = 1; i <= NF; i++)
+                if ($i == "from")
+                    print $(i+1);
+        }' | while read -r pfx; do
+            case "${pfx}" in
+                *:*/*)
+                    prefix="${pfx%/*}"
+                    case "${prefix}" in
+                        ""|::|fe80*) continue ;;
+                    esac
+                    case "${prefix}" in
+                        *::) echo "${prefix}" ;;
+                        *) echo "${prefix}::" ;;
+                    esac
+                    ;;
+            esac
+        done
+
+        # 2) 兜底：默认路由设备上的全局 IPv6 /64 地址
+        for dev in $(ip -6 route show default 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "dev") print $(i+1)}' | sort -u); do
+            for addr in $(ip -6 addr show dev "${dev}" scope global 2>/dev/null | sed -n 's/.*inet6 \([0-9a-fA-F:]*\)\/64 .*/\1/p'); do
+                base="$(ipv6_prefix64 "${addr}")"
+                case "${base}" in
+                    ""|::|fe80*) continue ;;
+                esac
+                echo "${base}::"
+            done
+        done
+    } | sort -u
 }
 
-wan_addr="$(find_wan_global64)" || exit 0
-prefix="$(addr6_to_prefix64 "${wan_addr}")"
-[ -n "${prefix}" ] || exit 0
-target="${prefix}::1/64"
+: > "${NEW}"
+for prefix in $(collect_prefixes); do
+    echo "${prefix}1/64" >> "${NEW}"
+done
 
-old="$(cat "${STATE}" 2>/dev/null)"
-if [ "${old}" = "${target}" ] && ip -6 addr show dev "${LAN_DEV}" 2>/dev/null | grep -qF "inet6 ${target}"; then
-    exit 0
+if [ -f "${STATE}" ]; then
+    while IFS= read -r old; do
+        [ -n "${old}" ] || continue
+        grep -Fxq "${old}" "${NEW}" 2>/dev/null || ip -6 addr del "${old}" dev "${LAN_DEV}" 2>/dev/null || true
+    done < "${STATE}"
 fi
-if [ -n "${old}" ] && [ "${old}" != "${target}" ]; then
-    ip -6 addr del "${old}" dev "${LAN_DEV}" 2>/dev/null || true
+while IFS= read -r new; do
+    [ -n "${new}" ] || continue
+    ip -6 addr show dev "${LAN_DEV}" 2>/dev/null | grep -qF "inet6 ${new}" || ip -6 addr add "${new}" dev "${LAN_DEV}" 2>/dev/null || true
+done < "${NEW}"
+
+changed=1
+if [ -f "${STATE}" ] && cmp -s "${STATE}" "${NEW}"; then
+    changed=0
 fi
-ip -6 addr add "${target}" dev "${LAN_DEV}" 2>/dev/null || true
-printf '%s\n' "${target}" > "${STATE}"
+mv -f "${NEW}" "${STATE}"
+
+if [ "${changed}" = "1" ] && pidof nlbwmon >/dev/null 2>&1; then
+    /etc/init.d/nlbwmon reload >/dev/null 2>&1 || true
+fi
 exit 0
 EOF
-chmod +x package/base-files/files/etc/hotplug.d/iface/91-lan-ipv6-bandix
-log "已生成 LAN IPv6 热插拔脚本：/etc/hotplug.d/iface/91-lan-ipv6-bandix（为 br-lan 补齐 WAN 前缀内全局地址，修复 Bandix IPv6 流量漏计）"
+chmod +x package/base-files/files/etc/hotplug.d/iface/91-lan-ipv6-prefix
+log "已生成 IPv6 统计热插拔脚本：/etc/hotplug.d/iface/91-lan-ipv6-prefix（按 WAN IPv6 默认路由前缀维护 br-lan 全局 /64 并重载 nlbwmon）"
 
 # ---------------------- 1c. 写入构建者 GitHub 名称与构建时间 ---------------------
 step "写入固件构建信息：GitHub 用户 ${BUILD_OWNER} · 构建时间 ${BUILD_TIME}"
@@ -562,6 +598,15 @@ fi
 if uci -q get smartdns.@smartdns[0] >/dev/null 2>&1; then
     uci -q set smartdns.@smartdns[0].auto_set_dnsmasq='0'
     uci -q set smartdns.@smartdns[0].port='6053'
+    # SmartDNS 高级设置默认项（仅设置指定项，其余保持默认）：
+    # 勾选域名预加载 / 不勾选缓存过期服务 / 缓存大小 7777777 / 不勾选持久化缓存 /
+    # 域名 TTL 最小值 120 / 最大值 3600
+    uci -q set smartdns.@smartdns[0].prefetch_domain='1'
+    uci -q set smartdns.@smartdns[0].serve_expired='0'
+    uci -q set smartdns.@smartdns[0].cache_size='7777777'
+    uci -q set smartdns.@smartdns[0].cache_persist='0'
+    uci -q set smartdns.@smartdns[0].rr_ttl_min='120'
+    uci -q set smartdns.@smartdns[0].rr_ttl_max='3600'
     if ! uci -q show smartdns | grep -q '=server$'; then
         uci -q set smartdns.alidns=server
         uci -q set smartdns.alidns.enabled='1'
@@ -585,6 +630,12 @@ if uci -q get smartdns.@smartdns[0] >/dev/null 2>&1; then
         uci -q set smartdns.cloudflare.type='udp'
     fi
     uci -q commit smartdns
+fi
+
+# 带宽监控 nlbwmon：默认每 30s 刷新活跃连接计数（避免较长刷新间隔导致统计明显滞后）
+if uci -q get nlbwmon.@nlbwmon[0] >/dev/null 2>&1; then
+    uci -q set nlbwmon.@nlbwmon[0].refresh_interval='30s'
+    uci -q commit nlbwmon
 fi
 
 # TCP 拥塞控制默认 BBR
@@ -639,7 +690,7 @@ PY
         || die "nlbwmon-action 自动恢复补丁写入失败：${NLBW_ACTION}"
     log "已修补 nlbwmon-action：控制套接字无响应时自动重启 nlbwmon 并重试（避免查询返回空数据）"
 else
-    die "未找到 ${NLBW_ACTION}，无法修复带宽监控页面报错（请确认 luci-app-nlbwmon 已由官方 luci feed 提供）"
+    die "未找到 ${NLBW_ACTION}，无法修复带宽监控页面报错（请确认 nlbwmon 已由官方 packages feed 提供）"
 fi
 
 # 根因（已实测复现）：display.js 的 loadOUI() 在页面加载时请求
@@ -678,6 +729,92 @@ PY
     log "已修补 nlbwmon display.js：loadOUI() 不再请求外部 raw.githubusercontent.com（修复页面 SyntaxError 无法渲染）"
 else
     die "未找到 ${NLBW_JS}，无法修复带宽监控页面 SyntaxError（请确认 luci-app-nlbwmon 已由官方 luci feed 提供）"
+fi
+
+# ---------------------- 3a2. 修复 nlbwmon 完全不统计 IPv6 流量 -------------------
+# 根因：nlbwmon 只统计 local_network 列表内的“本地子网 ↔ 远端”会话，而默认列表中的
+# lan 仅解析到 IPv4 地址（relay 模式下 br-lan 没有全局 IPv6 地址，之前只有 fe80::），
+# 其余 192.168/172.16/10 均为 IPv4 CIDR，因此所有 IPv6 流量被整体忽略（下载/上传统计
+# 明显小于 Bandix 等按接口计数的工具）。修补 nlbwmon init：启动/重载时从当前 IPv6
+# 默认路由提取 WAN /64 源前缀（relay 模式下 LAN 终端与 WAN 共用该前缀），自动追加到
+# nlbwmon 的 -s local_network 参数中。
+step "修补 nlbwmon init：自动注入当前 WAN IPv6 /64 前缀，使带宽监控统计 IPv6 流量"
+NLBW_INIT="feeds/packages/net/nlbwmon/files/nlbwmon.init"
+if [[ -f "${NLBW_INIT}" ]]; then
+    python3 - "${NLBW_INIT}" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+if "add_wan6_prefix" not in text:
+    helper = r'''
+# 追加当前 WAN IPv6 /64 前缀（relay 模式下 LAN 终端与 WAN 同前缀），修复 IPv6 流量漏计
+ipv6_prefix64() {
+	echo "$1" | awk '{
+		n = split($0, p, "::");
+		if (n == 1) {
+			split($0, g, ":");
+		} else {
+			l = (p[1] == "") ? 0 : split(p[1], lh, ":");
+			r = (p[2] == "") ? 0 : split(p[2], rh, ":");
+			idx = 1;
+			for (i = 1; i <= l; i++) g[idx++] = lh[i];
+			for (i = 1; i <= 8 - l - r; i++) g[idx++] = "0";
+			for (i = 1; i <= r; i++) g[idx++] = rh[i];
+		}
+		printf "%s:%s:%s:%s", g[1], g[2], g[3], g[4];
+	}'
+}
+
+add_wan6_prefix() {
+	local pfx dev addr base seen
+	seen=" "
+	for pfx in $(ip -6 route show default 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "from") print $(i+1)}'); do
+		case "$pfx" in
+			*:*/*) ;;
+			*) continue ;;
+		esac
+		case "$pfx" in
+			fe80:*|::/*) continue ;;
+		esac
+		case "$seen" in
+			*" $pfx "*) continue ;;
+		esac
+		seen="$seen$pfx "
+		procd_append_param command '-s' "$pfx"
+	done
+	for dev in $(ip -6 route show default 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "dev") print $(i+1)}' | sort -u); do
+		for addr in $(ip -6 addr show dev "$dev" scope global 2>/dev/null | sed -n 's/.*inet6 \([0-9a-fA-F:]*\)\/64 .*/\1/p'); do
+			base="$(ipv6_prefix64 "$addr")"
+			[ -n "$base" ] || continue
+			pfx="${base}::/64"
+			case "$seen" in
+				*" $pfx "*) continue ;;
+			esac
+			seen="$seen$pfx "
+			procd_append_param command '-s' "$pfx"
+		done
+	done
+}
+'''
+    parse_fn = 'parse_config() {\n'
+    if parse_fn not in text:
+        raise SystemExit("未在 %s 中找到 parse_config()" % path)
+    text = text.replace(parse_fn, helper + '\n' + parse_fn, 1)
+    cfg_anchor = '\tconfig_list_foreach "$cfg" local_network add_subnet\n'
+    if cfg_anchor not in text:
+        raise SystemExit("未在 %s 中找到 local_network 配置行" % path)
+    text = text.replace(cfg_anchor, cfg_anchor + '\tadd_wan6_prefix\n', 1)
+    open(path, "w", encoding="utf-8").write(text)
+    print("nlbwmon init patched:", path)
+else:
+    print("nlbwmon init already patched")
+PY
+    [[ "$(grep -c 'add_wan6_prefix' "${NLBW_INIT}")" -ge 2 ]] \
+        || die "nlbwmon init IPv6 前缀注入补丁写入失败：${NLBW_INIT}"
+    log "已修补 nlbwmon init：自动追加当前 WAN IPv6 /64 前缀作为本地子网（修复 IPv6 流量完全不统计）"
+else
+    die "未找到 ${NLBW_INIT}，无法修复 IPv6 流量漏计（请确认 luci-app-nlbwmon 已由官方 luci feed 提供）"
 fi
 
 # ---------------------- 3b. 修复 SmartDNS 状态显示误判 -------------------------
@@ -762,21 +899,30 @@ else
 fi
 
 # ---------------------- 3c. Argon 登录页品牌样式与默认壁纸 ---------------------
-step "统一 Argon 登录页品牌样式（与侧栏 TypoGraphica 字标一致）并将默认壁纸来源设为 Bing"
+step "配置 Argon 登录页品牌（显示 argon.svg 图标 + TypoGraphica 字标）并将默认壁纸来源设为 Bing"
 ARGON_DIR="package/custom/luci-theme-argon"
 ARGON_CSS="${ARGON_DIR}/htdocs/luci-static/argon/css/base.css"
 ARGON_CFG="${ARGON_DIR}/root/etc/config/argon"
+ARGON_ICON="${ARGON_DIR}/htdocs/luci-static/argon/img/argon.svg"
+ARGON_ICON_SRC="${BUILDER_ROOT}/vendor/argon/argon.svg"
 [[ -f "${ARGON_CSS}" ]] || die "未找到 Argon 样式文件：${ARGON_CSS}（请确认步骤二已拉取 luci-theme-argon）"
 [[ -f "${ARGON_CFG}" ]] || die "未找到 Argon 默认配置文件：${ARGON_CFG}（请确认步骤二已拉取 luci-theme-argon）"
+[[ -f "${ARGON_ICON_SRC}" ]] || die "未找到内置 Argon 登录页图标：${ARGON_ICON_SRC}"
+
+# 用仓库内置的 argon.svg 覆盖主题自带图标，确保登录页左侧显示指定 SVG 图标
+mkdir -p "$(dirname "${ARGON_ICON}")"
+cp -f "${ARGON_ICON_SRC}" "${ARGON_ICON}"
+[[ -s "${ARGON_ICON}" ]] || die "Argon 登录页图标写入失败：${ARGON_ICON}"
 
 python3 - "${ARGON_CSS}" "${ARGON_CFG}" <<'PY'
 import re, sys
 
 css_path, cfg_path = sys.argv[1:3]
 
-# 1) 登录页品牌：隐藏圆角方形图标，文字改用侧栏同一 TypoGraphica 字体与字号（1.8rem）
+# 1) 登录页品牌：保留 Argon 默认布局（图标在左、文字在右），图标不再隐藏（显示 argon.svg），
+#    文字沿用侧栏同一 TypoGraphica 字体与字号（1.8rem）
 css = open(css_path, "r", encoding="utf-8").read()
-marker = "/* custom: unify login brand with sidebar brand */"
+marker = "/* custom: Argon login brand icon (argon.svg) + TypoGraphica wordmark */"
 if marker not in css:
     css, n_var = re.subn(
         r"--login-brand-font:\s*var\(--font-family-sans-serif\)",
@@ -784,13 +930,9 @@ if marker not in css:
         css,
     )
     css = css.rstrip() + "\n\n" + marker + """
-.login-page .login-form .brand {
-\tjustify-content: center;
-\tgap: 0;
-\ttext-align: center;
-}
 .login-page .login-form .brand .icon {
-\tdisplay: none;
+\tdisplay: block;
+\tflex: 0 0 auto;
 }
 .login-page .login-form .brand .brand-text {
 \tfont-family: var(--font-family-brand);
@@ -814,14 +956,18 @@ open(cfg_path, "w", encoding="utf-8").write(cfg)
 print("argon default online_wallpaper patched:", n_wp)
 PY
 
-grep -q "custom: unify login brand with sidebar brand" "${ARGON_CSS}" \
+grep -q "custom: Argon login brand icon (argon.svg) + TypoGraphica wordmark" "${ARGON_CSS}" \
     || die "Argon 登录页品牌样式补丁未生效：${ARGON_CSS}"
 if grep -q -- "--login-brand-font: var(--font-family-sans-serif)" "${ARGON_CSS}"; then
     die "Argon 登录页品牌字体变量仍为 sans-serif，补丁未生效：${ARGON_CSS}"
 fi
+if grep -qE '\.brand \.icon *\{[^}]*display: *none' "${ARGON_CSS}"; then
+    die "Argon 登录页图标仍被 CSS 隐藏，补丁未生效：${ARGON_CSS}"
+fi
+grep -q "argon.svg" "${ARGON_ICON}" || die "Argon 登录页图标文件内容异常：${ARGON_ICON}"
 grep -qE "^[[:space:]]*option[[:space:]]+online_wallpaper[[:space:]]+'bing'" "${ARGON_CFG}" \
     || die "Argon 默认壁纸来源未设置为 bing：${ARGON_CFG}"
-log "已统一 Argon 登录页品牌样式（TypoGraphica / 1.8rem / 隐藏图标），默认壁纸来源=Bing"
+log "已配置 Argon 登录页品牌：显示 argon.svg 图标 + TypoGraphica 字标，默认壁纸来源=Bing"
 
 # ---------------------- 4. 移除官方默认包中不需要的组件 ------------------------
 step "从官方默认包清单移除 Design 主题 / KMS / FTP / IP-MAC 绑定 / Bootstrap 主题 / DDNS"
@@ -934,8 +1080,10 @@ log "时区：${TZ_NAME}（${TZ_CODE}）"
 log "主题：${DEFAULT_THEME} / 语言：${DEFAULT_LANG}"
 log "构建信息：GitHub 用户=${BUILD_OWNER} / 构建时间=${BUILD_TIME}"
 log "网络默认：LAN 不委派 IPv6 前缀 / 禁用 IPv6 前缀分配长度 / RA+NDP=relay、DHCPv6=disabled、移除 ra_flags；WAN 网关跃点=1；WAN 口持久 accept_ra=2（sysctl.d + hotplug + 首启）；WAN6 proto='dhcpv6'（reqaddress='try' / reqprefix='auto' / sourcefilter='0' / delegate='1'）/ DHCP 主接口=wan6 且 RA+DHCPv6+NDP=relay；odhcp6c 升级至上游 master 3f07195（2026-12-11，非阻塞 poll 主循环，修复仅 RA 上游 RA 饥饿）"
-log "主题默认：Argon 登录页品牌与侧栏一致（TypoGraphica / 1.8rem），壁纸来源=Bing"
+log "主题默认：Argon 登录页品牌显示 argon.svg 图标 + TypoGraphica 字标（1.8rem），壁纸来源=Bing"
 log "防火墙默认：输入+出站+转发=ACCEPT；firewall4 已打全锥形 NAT 补丁（默认 fullcone='1'，nftables fullcone 表达式 + kmod-nft-fullcone）；tcpcca 由 sysctl 实现 BBR；系统默认 TCP 拥塞控制=BBR"
-log "Bandix 修复：/etc/hotplug.d/iface/91-lan-ipv6-bandix 为 br-lan 补齐 WAN 前缀内全局 IPv6 地址（relay 模式 LAN IPv6 流量不再漏计）"
-log "带宽监控修复：nlbwmon display.js 的 loadOUI() 不再请求外网 OUI 数据库（修复页面 SyntaxError 无法渲染）；nlbwmon-action 查询前探测控制套接字，失败时自动重启 nlbwmon 并重试"
+log "IPv6 统计修复：/etc/hotplug.d/iface/91-lan-ipv6-prefix 按 WAN IPv6 前缀维护 br-lan 全局 /64 并重载 nlbwmon（Bandix 识别 LAN IPv6 网段 + nlbwmon 统计 IPv6 流量）"
+log "带宽监控修复：nlbwmon display.js 的 loadOUI() 不再请求外网 OUI 数据库（修复页面 SyntaxError 无法渲染）；nlbwmon-action 查询前探测控制套接字，失败时自动重启 nlbwmon 并重试；nlbwmon init 自动追加 WAN IPv6 /64 本地子网（修复 IPv6 流量漏计）"
+log "SmartDNS 默认：域名预加载=1 / 缓存过期服务=0 / 缓存大小=7777777 / 持久化缓存=0 / 域名 TTL 最小=120 最大=3600；nlbwmon 刷新间隔=30s"
+log "AdGuardHome 默认：无自定义域名（rewrites=[]）；EDNS 客户端子网=开、DNSSEC=开、缓存大小=7777777 字节、覆盖最小 TTL=120s、覆盖最大 TTL=3600s、乐观缓存=关"
 log "AdGuardHome 默认拦截清单：仅保留 GXLCLC/Ad-blocking-list 推荐的 3 个清单"
