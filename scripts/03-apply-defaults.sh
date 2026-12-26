@@ -388,6 +388,26 @@ EOF
 chmod +x package/base-files/files/etc/hotplug.d/iface/91-lan-ipv6-prefix
 log "已生成 IPv6 统计热插拔脚本：/etc/hotplug.d/iface/91-lan-ipv6-prefix（按 WAN IPv6 默认路由前缀维护 br-lan 全局 /64 并重载 nlbwmon）"
 
+# ---------------------- 1d. LAN DNS 透明劫持（IPv4/IPv6、UDP/TCP） --------------
+# 目标：无论 LAN 客户端使用 DHCP 下发的 DNS、手动指定的外部 DNS（如 180.76.76.76）还是
+# 通过 RA RDNSS 获取的上游 IPv6 DNS，其 53 端口查询都统一重定向到本机 dnsmasq:53，
+# 再由 dnsmasq 按当前 AdGuardHome 模式转发（dnsmasq-upstream → AdGuardHome:5553；
+# exchange → AdGuardHome:53），避免绕过 AdGuardHome 导致广告拦截失效。
+# 说明：fw4 会自动加载 /usr/share/nftables.d/chain-post/dstnat/*.nft 并追加到 inet fw4
+# 的 dstnat 链（nat prerouting）；仅拦截 LAN 侧入站（br-lan），不影响路由器自身出站查询；
+# 仅覆盖 Do53（UDP/TCP 53），DoH/DoT/私人 DNS 不在拦截范围。
+step "配置 fw4 nftables：将 LAN 侧全部 53 端口 DNS 请求（IPv4/IPv6、UDP/TCP）透明重定向到本机 dnsmasq"
+NFT_DNS_DIR="package/base-files/files/usr/share/nftables.d/chain-post/dstnat"
+mkdir -p "${NFT_DNS_DIR}"
+cat > "${NFT_DNS_DIR}/30-dns-hijack.nft" <<'EOF'
+# LAN 侧所有 53 端口 DNS 请求（IPv4/IPv6、UDP/TCP）透明重定向到本机 dnsmasq:53，
+# 由 dnsmasq 转发至 AdGuardHome（或按当前重定向模式处理），防止外部 DNS / IPv6 RDNSS 绕过过滤。
+iifname "br-lan" meta l4proto { tcp, udp } th dport 53 redirect to :53 comment "!fw4: Redirect LAN DNS to local dnsmasq"
+EOF
+grep -q 'redirect to :53' "${NFT_DNS_DIR}/30-dns-hijack.nft" \
+    || die "LAN DNS 透明重定向 nft 规则写入失败：${NFT_DNS_DIR}/30-dns-hijack.nft"
+log "已生成 fw4 nftables DNS 劫持规则：/usr/share/nftables.d/chain-post/dstnat/30-dns-hijack.nft（LAN 全量 53 端口 → 本机 dnsmasq:53）"
+
 # ---------------------- 1c. 写入构建者 GitHub 名称与构建时间 ---------------------
 step "写入固件构建信息：GitHub 用户 ${BUILD_OWNER} · 构建时间 ${BUILD_TIME}"
 OR_FILE="package/base-files/files/etc/openwrt_release"
@@ -568,6 +588,18 @@ if uci -q get dhcp.lan >/dev/null 2>&1; then
     uci -q set dhcp.lan.dhcpv6='disabled'
     uci -q set dhcp.lan.ndp='relay'
     uci -q delete dhcp.lan.ra_flags 2>/dev/null || true
+    uci -q commit dhcp
+fi
+
+# DHCP option 6：显式通告 LAN IP 为 DNS 服务器（dnsmasq 改用非 53 端口时如 exchange 模式也能正常下发；
+# 结合 LAN 全量 53 端口 nftables 重定向，客户端始终通过本机 dnsmasq/AdGuardHome 解析）
+if uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1; then
+    for _opt in \$(uci -q get dhcp.@dnsmasq[0].dhcp_option 2>/dev/null); do
+        case "\${_opt}" in
+            6,*) uci -q del_list dhcp.@dnsmasq[0].dhcp_option="\${_opt}" ;;
+        esac
+    done
+    uci -q add_list dhcp.@dnsmasq[0].dhcp_option='6,${LAN_IP}'
     uci -q commit dhcp
 fi
 
@@ -1166,7 +1198,8 @@ log "防火墙默认：输入+出站+转发=ACCEPT；firewall4 已打全锥形 N
 log "IPv6 统计修复：/etc/hotplug.d/iface/91-lan-ipv6-prefix 按 WAN IPv6 前缀维护 br-lan 全局 /64 并重载 nlbwmon（Bandix 识别 LAN IPv6 网段 + nlbwmon 统计 IPv6 流量）"
 log "带宽监控修复：nlbwmon display.js 的 loadOUI() 不再请求外网 OUI 数据库（修复页面 SyntaxError 无法渲染）；nlbwmon-action 查询前探测控制套接字，失败时自动重启 nlbwmon 并重试；nlbwmon init 自动追加 WAN IPv6 /64 本地子网（修复 IPv6 流量漏计）"
 log "SmartDNS 默认：域名预加载=1 / 缓存过期服务=0 / 缓存大小=7777777 / 持久化缓存=0 / 域名 TTL 最小=120 最大=3600；nlbwmon 刷新间隔=30s"
-log "AdGuardHome 默认：无自定义域名（rewrites=[]）；EDNS 客户端子网=开、DNSSEC=开、缓存大小=7777777 字节、覆盖最小 TTL=120s、覆盖最大 TTL=3600s、乐观缓存=关"
+log "AdGuardHome 默认：无自定义域名（rewrites=[]）；EDNS 客户端子网=开、DNSSEC=开、缓存大小=7777777 字节、覆盖最小 TTL=120s、覆盖最大 TTL=3600s、乐观缓存=关；默认重定向模式=dnsmasq-upstream（作为 dnsmasq 上游服务器）"
+log "DNS 防绕过：fw4 nftables 将 LAN 侧全部 53 端口请求（IPv4/IPv6、UDP/TCP）透明重定向到本机 dnsmasq:53；DHCP option 6 显式通告 LAN IP=${LAN_IP}"
 log "AdGuardHome 默认拦截清单：仅保留 GXLCLC/Ad-blocking-list 推荐的 3 个清单"
 log "OAF 默认：TCP 连接重置=关 / 应用过滤=关 / 上网控制=关"
 log "DDNSTO 页面：移除 1024px 宽度限制，铺满 LuCI 内容区"

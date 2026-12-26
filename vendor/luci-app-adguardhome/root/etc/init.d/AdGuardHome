@@ -14,6 +14,18 @@ extra_command "test_crontab"
 extra_command "force_reload"
 extra_command "isrunning"
 
+ensure_dhcp_dns_option()
+{
+	# 显式写入 DHCP option 6（LAN IP），避免 dnsmasq 改用非 53 端口（exchange 模式）后
+	# 不再自动通过 DHCP 下发 DNS 服务器，导致客户端回退到外部 DNS 绕过 AdGuardHome。
+	local lan_ip
+	lan_ip="$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)"
+	[ -n "$lan_ip" ] || lan_ip="$(ip -4 addr show dev br-lan 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}')"
+	[ -n "$lan_ip" ] || return 0
+	uci -q del_list dhcp.@dnsmasq[0].dhcp_option="6,$lan_ip" 2>/dev/null
+	uci -q add_list dhcp.@dnsmasq[0].dhcp_option="6,$lan_ip"
+}
+
 set_forward_dnsmasq()
 {
 	local PORT="$1"
@@ -37,6 +49,7 @@ set_forward_dnsmasq()
 	done
 	uci delete dhcp.@dnsmasq[0].resolvfile 2>/dev/null
 	uci set dhcp.@dnsmasq[0].noresolv=1
+	ensure_dhcp_dns_option
 	uci commit dhcp
 	uci commit "${CONFIGURATION}"
 	/etc/init.d/dnsmasq restart
@@ -218,6 +231,7 @@ use_port53()
 
 	config_editor "dns.port" "53" "$configpath"
 	uci set dhcp.@dnsmasq[0].port="$AdGuardHome_PORT"
+	ensure_dhcp_dns_option
 	uci commit dhcp
 	/etc/init.d/dnsmasq reload
 }
@@ -262,6 +276,7 @@ _do_redirect()
 		if [ "$old_redirect" != "none" ]; then
 			if [ "$old_redirect" = "redirect" ] && [ "$old_port" != "0" ]; then
 				clear_iptable "$old_port" "$ipv6_server"
+				stop_forward_dnsmasq "$old_port"
 			elif [ "$old_redirect" = "dnsmasq-upstream" ]; then
 				stop_forward_dnsmasq "$old_port"
 			elif [ "$old_redirect" = "exchange" ]; then
@@ -286,7 +301,10 @@ _do_redirect()
 	[ "$AdGuardHome_PORT" = "0" ] && return 1
 
 	if [ "$redirect" = "redirect" ]; then
-		set_iptable "$ipv6_server" "$tcp_server"
+		# 固件已通过 fw4 nftables 将 LAN 侧全部 53 端口（IPv4/IPv6、UDP/TCP）透明重定向到
+		# 本机 dnsmasq:53；此处保持 dnsmasq 将查询转发到 AdGuardHome 上游即可，不再依赖
+		# 缺失 xt_REDIRECT 内核模块的 iptables REDIRECT 规则。
+		set_forward_dnsmasq "$AdGuardHome_PORT"
 	elif [ "$redirect" = "dnsmasq-upstream" ]; then
 		set_forward_dnsmasq "$AdGuardHome_PORT"
 	elif [ "$redirect" = "exchange" ] && [ "$(uci get dhcp.@dnsmasq[0].port 2>/dev/null)" = "53" ]; then
