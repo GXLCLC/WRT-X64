@@ -154,3 +154,63 @@ src-git routing  https://github.com/openwrt/routing.git;openwrt-25.12
 - 默认密码为空、后台 IP 默认 `192.168.2.1`（可由工作流 `lan_ip` 输入自定义为任意 `192.168.xx.xx`），公网使用请首次登录后立即设置密码。
 - `kmod-oaf` 与 `luci-app-oaf` / `appfilter` 使用 kenzok8 同一套源码；脚本仅在官方内核为 6.15+/6.17+ 时自动适配定时器 API（openwrt-25.12 内核为 6.12，无需适配）；若上游接口变更导致编译失败，严格编译会直接输出定位日志，不会产出缺插件的固件。
 - 仅编译并上传 squashfs 格式 `img.gz`，ext4/iso/qcow2/vmdk/vdi/vhdx 均已关闭。
+
+## 九、许可证
+
+本仓库原创内容（包括 GitHub Actions 工作流、`scripts/` 构建脚本、`config/X86_64.config`、`patches/` 适配补丁及文档）采用 **GNU General Public License v2.0（GPL-2.0）** 授权，完整许可证文本见仓库根目录 [LICENSE](LICENSE)。
+
+构建过程中拉取或通过 `vendor/` 内置的第三方源码、软件包与二进制文件仍归各自原作者所有，并遵循其原有许可证（例如 OpenWrt 为 GPL-2.0、AdGuardHome 为 GPL-3.0-only、`luci-app-adguardhome` 为 Apache-2.0、`nft-fullcone` 为 GPL-2.0-only）。本仓库的 LICENSE 不改变上述第三方组件的授权条款，分发固件时请同时遵守各组件的许可证要求。
+
+## 十、来源与致谢
+
+本仓库是面向 OpenWrt 25.12 的自动化集成与云编译工程，不重复存放 OpenWrt 主源码：主源码与官方 Feeds 在构建时由工作流拉取，部分第三方软件包以 `vendor/` 形式随仓库内置。以下按来源整理已拉取或已纳入的源码与组件，标注原作者（或维护者）、原始项目或源码链接并致谢。**凡无法根据仓库内容或公开仓库信息确认的作者、链接，均明确标注为“待补充”，不作推测。**
+
+### 1. OpenWrt 官方项目（构建时拉取）
+
+| 源码 / 组件 | 原作者 / 维护者 | 原始项目或源码链接 | 致谢说明 |
+|---|---|---|---|
+| OpenWrt 主源码（`openwrt-25.12` 分支） | OpenWrt Project 及社区贡献者 | https://github.com/openwrt/openwrt | 固件基础系统、Linux 内核与构建框架，GPL-2.0。 |
+| packages Feed（`openwrt-25.12`） | OpenWrt packages 维护者及贡献者 | https://github.com/openwrt/packages | 官方软件包源，提供 `mwan3`、`nlbwmon` 等包及其依赖；各包作者见包内元数据（具体作者名单：待补充）。 |
+| luci Feed（`openwrt-25.12`） | OpenWrt LuCI 维护者及贡献者 | https://github.com/openwrt/luci | LuCI 框架及 `luci-app-nlbwmon`、`luci-app-ttyd`、`luci-app-wol`、`luci-app-upnp` 等官方页面组件；具体作者名单：待补充。 |
+| routing Feed（`openwrt-25.12`） | OpenWrt routing 维护者及贡献者 | https://github.com/openwrt/routing | 官方路由相关软件包源；具体作者名单：待补充。 |
+| odhcp6c（升级至上游 master `3f07195`，2026-12-11） | OpenWrt 项目 odhcp6c 维护者及贡献者（该提交作者：待补充） | https://github.com/openwrt/odhcp6c | 构建时由 `scripts/03-apply-defaults.sh` 升级，修复仅 RA 上游场景下的 RA 饥饿问题，并保留 `-DUBUS=1` 构建选项。 |
+
+### 2. kenzok8 第三方插件源（构建时按需拉取）
+
+| 源码 / 组件 | 原作者 / 维护者 | 原始项目或源码链接 | 致谢说明 |
+|---|---|---|---|
+| kenzok8/small-package | kenzok8 及贡献者 | https://github.com/kenzok8/small-package | 第三方插件主补充源（`main` 分支）。用于拉取 `luci-app-smartdns`、`smartdns`、`luci-theme-argon`、`luci-app-autoreboot`、`luci-app-wechatpush`、`luci-app-ddnsto`、`ddnsto`、`luci-app-easytier`/`easytier`、`luci-app-turboacc`、`luci-app-oaf`/`kmod-oaf`/`appfilter` 等；其中 `luci-app-oaf`、`kmod-oaf`、`appfilter`、`luci-theme-argon` 为强制覆盖源。 |
+| kenzok8/openwrt-packages | kenzok8 及贡献者 | https://github.com/kenzok8/openwrt-packages | 第三方备选源（`master` 分支），当 `small-package` 未提供对应包时用于补漏。 |
+
+### 3. 本仓库内置组件（`vendor/`）及其上游
+
+| 源码 / 组件 | 原作者 / 维护者 | 原始项目或源码链接 | 致谢说明 |
+|---|---|---|---|
+| AdGuardHome 核心程序包（`vendor/adguardhome`，版本 1.0.3） | 程序作者：AdGuard Software Limited（AdGuard Team）；OpenWrt 包维护者：Dobroslaw Kijowski、George Sapkin | https://github.com/AdguardTeam/AdGuardHome | 网络级广告与跟踪器拦截 DNS 服务，GPL-3.0-only；构建时下载 1.0.3 源码与前端资源。 |
+| luci-app-adguardhome（`vendor/luci-app-adguardhome`） | 原作者：rufengsuixing；当前维护与二次开发：kenzok8 | https://github.com/rufengsuixing/luci-app-adguardhome ；https://github.com/kenzok78/luci-app-adguardhome | 依据包内 README，许可证为 Apache-2.0；本仓库内置该面板并修复开关保存、重定向失效等问题。 |
+| nft-fullcone 全锥形 NAT 内核模块（`vendor/fullconenat-nft`，源码在 `src/`，基于上游 `07d93b6`） | Chion Tang（原 `xt_FULLCONENAT` 作者）；llccd（IPv6 支持与内核移植）；Syrone Wong（nftables `fullcone` 表达式重构，`PKG_MAINTAINER`） | https://github.com/fullcone-nat-nftables/nft-fullcone | GPL-2.0-only；本仓库预应用 Linux 6.12 函数签名适配、端口范围与 NAT 标志支持、去除 `-Werror` 等改动，并修正 Linux 6.12 单一 conntrack notifier 槽位冲突问题。 |
+| Argon 主题图标 `vendor/argon/argon.svg` | 作者 / 维护者：jerrykuku 及贡献者 | https://github.com/jerrykuku/luci-theme-argon | 图标取自 Argon 主题内置登录页图标（与上游一致）；主题本体由 `kenzok8/small-package` 强制同步最新 3.2.3+。 |
+
+### 4. 其他第三方插件（通过 kenzok8 插件源拉取并按原始项目整理）
+
+| 插件 / 组件 | 原作者 / 维护者 | 原始项目或源码链接 | 致谢说明 |
+|---|---|---|---|
+| SmartDNS（`smartdns`、`luci-app-smartdns`） | pymumu 及贡献者 | https://github.com/pymumu/smartdns ；https://github.com/pymumu/luci-app-smartdns | 官方 Feeds 已提供时优先使用官方源，缺失时经 kenzok8 源补漏；本仓库修复其状态轮询误判并调整默认配置。 |
+| Bandix（`luci-app-bandix`、`bandix`） | timsaya | https://github.com/timsaya/luci-app-bandix ；https://github.com/timsaya/openwrt-bandix | 流量监控前后端；用于与本仓库修复后的 `nlbwmon` 统计交叉验证。 |
+| EasyTier（`luci-app-easytier`、`easytier`） | EasyTier 项目及贡献者（具体个人作者：待补充） | https://github.com/EasyTier/EasyTier ；https://github.com/EasyTier/luci-app-easytier | 异地组网；经 `kenzok8/small-package` 拉取。 |
+| OpenAppFilter / OAF（`luci-app-oaf`、`kmod-oaf`、`appfilter`） | 原作者：destan19 及 OpenAppFilter 贡献者；kenzok8 打包维护 | https://github.com/destan19/OpenAppFilter | 本仓库强制使用 kenzok8 完整版本以保证 ubus `fwx` 接口一致；感谢原作者的 OAF 内核模块与过滤服务实现。 |
+| Turbo ACC（`luci-app-turboacc`） | 原作者：待补充 | 原始仓库：待补充（当前来源：https://github.com/kenzok8/small-package 中 `other/lean/luci-app-turboacc`） | 本仓库精简为流量分载、全锥形 NAT 与 BBR。 |
+| DDNSTO（`luci-app-ddnsto`、`ddnsto`） | 原作者：待补充 | 原始仓库：待补充（当前来源：kenzok8 插件源；二进制下载源为 `fw.koolcenter.com`、`fw20.koolcenter.com`、`fw.d4ctech.com`、`fw0.koolcenter.com`） | 本仓库为其补充备用下载镜像地址，并优化其 LuCI 页面宽度。 |
+| luci-app-wechatpush | 原作者：待补充 | 原始仓库：待补充（当前来源：kenzok8 插件源） | 微信推送通知插件。 |
+| luci-app-autoreboot | 原作者：待补充 | 原始仓库：待补充（当前来源：https://github.com/kenzok8/small-package 中 `other/lean/luci-app-autoreboot`） | 定时重启插件。 |
+
+### 5. 本仓库原创与适配内容
+
+| 内容 | 作者 / 维护者 | 仓库链接 | 致谢说明 |
+|---|---|---|---|
+| 工作流、构建脚本、默认设置与配置（`.github/workflows/`、`scripts/`、`config/`） | GXLCLC | https://github.com/GXLCLC/WRT-X64 | GPL-2.0；基于上述开源项目完成 OpenWrt 25.12 适配与集成。 |
+| 全锥形 NAT 适配补丁（`patches/fullcone/`） | GXLCLC 整理（属性定义与实现思路源自上游 nft-fullcone） | https://github.com/GXLCLC/WRT-X64 | 针对 libnftnl 1.3.1、nftables 1.1.6、firewall4 `b6e5157` 生成，GPL-2.0。 |
+
+### 6. 致谢
+
+感谢 OpenWrt 社区及所有 Feeds 维护者提供稳定、开放的路由器系统基础；感谢 kenzok8 长期维护第三方插件源；感谢 AdGuard Team、rufengsuixing、Chion Tang、llccd、Syrone Wong、jerrykuku、pymumu、timsaya、destan19、EasyTier 项目等所有上游作者与贡献者。没有这些开源工作，本仓库无法完成集成与验证。若您发现署名、链接有遗漏或错误，或希望补充上述“待补充”信息，欢迎通过 Issue / PR 指正。
