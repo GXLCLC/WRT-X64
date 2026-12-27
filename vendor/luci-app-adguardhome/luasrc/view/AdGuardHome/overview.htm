@@ -21,8 +21,8 @@ local log_url    = dsp.build_url("admin", "services", "AdGuardHome", "log")
 
 local redirect_label = {
 	none               = translate("未启用"),
-	["dnsmasq-upstream"] = translate("作为 dnsmasq 上游"),
-	redirect           = translate("53 端口劫持"),
+	["dnsmasq-upstream"] = translate("作为 dnsmasq 上游（全量劫持）"),
+	redirect           = translate("作为 dnsmasq 上游（全量劫持）"),
 	exchange           = translate("替代 dnsmasq")
 }
 local redirect_text = redirect_label[redirect] or redirect

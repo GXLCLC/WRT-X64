@@ -66,12 +66,18 @@ if not port or port == "" then
 end
 
 o = s:option(ListValue, "redirect", port .. translate("Redirect"), translate("AdGuardHome redirect mode"))
+o:description = translate("固件已通过 fw4 nftables 将局域网全部 53 端口 DNS 请求重定向到本机 dnsmasq，再转发至 AdGuardHome；原“将 53 端口劫持到 AdGuardHome”已合并到“作为 dnsmasq 上游服务器”。")
 o:value("none", translate("不启用"))
-o:value("dnsmasq-upstream", translate("作为 dnsmasq 上游服务器"))
-o:value("redirect", translate("将 53 端口劫持到 AdGuardHome"))
+o:value("dnsmasq-upstream", translate("作为 dnsmasq 上游服务器（含 53 端口全量劫持）"))
 o:value("exchange", translate("使用 53 端口替代 dnsmasq"))
 o.default = "none"
 o.optional = true
+o.cfgvalue = function(self, section)
+	local v = uci:get("AdGuardHome", section, "redirect") or "none"
+	-- 兼容旧配置：redirect 已合并到 dnsmasq-upstream
+	if v == "redirect" then v = "dnsmasq-upstream" end
+	return v
+end
 
 -- ============================================================
 -- Section 2: Paths & Logs
