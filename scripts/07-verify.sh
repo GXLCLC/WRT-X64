@@ -276,7 +276,7 @@ COMMIT="$(git -C "${OPENWRT_ROOT}" rev-parse --short HEAD 2>/dev/null || echo un
     echo "- 带宽监控（nlbwmon）修复：display.js 的 loadOUI() 不再请求外网 OUI 数据库（此前 raw.githubusercontent.com 返回非 JSON 错误页会抛未捕获 SyntaxError 导致整页无法渲染）；nlbwmon-action 查询前探测控制套接字，异常时自动重启 nlbwmon 并重试；修补 nlbwmon init 自动将当前 WAN IPv6 /64 前缀加入本地子网（修复此前 IPv6 流量整体漏计导致统计显著小于 Bandix），默认刷新间隔 30s。"
     echo "- 固件元数据与登录横幅已写入构建者 GitHub 名称与构建时间；状态概览页面「固件版本」同步显示作者与构建时间（DISTRIB_DESCRIPTION 追加 by 作者 (Build: 时间)）。"
     echo "- Argon 主题已同步上游 3.2.3（配置页已内置）：登录页样式默认居中卡片、界面圆角默认 200%（radius_scale=2）、登录页品牌显示 argon.svg 图标 + TypoGraphica 字标（1.8rem）、壁纸来源默认 Bing；SmartDNS 默认本地端口 6053，预置阿里/腾讯/114/Cloudflare 四个 UDP 上游，高级设置默认：域名预加载开、缓存过期服务关、缓存大小 7777777、持久化缓存关、域名 TTL 120~3600。"
-    echo "- AdGuardHome 默认仅预置 GXLCLC/Ad-blocking-list 推荐的 3 个拦截清单；DNS 配置默认：无自定义域名（rewrites 为空）、EDNS 客户端子网开、DNSSEC 开、缓存大小 7777777 字节、覆盖最小 TTL 120s / 最大 TTL 3600s、乐观缓存关。"
+    echo "- AdGuardHome 默认仅预置 GXLCLC/Ad-blocking-list 推荐的 3 个拦截清单（自定义规则 user_rules 为空，无预置自定义域名）；DNS 配置默认：无自定义域名（rewrites 为空）、EDNS 客户端子网开、DNSSEC 开、缓存大小 7777777 字节、覆盖最小 TTL 120s / 最大 TTL 3600s、乐观缓存关。"
     echo "- DNS 防绕过：fw4 nftables 将 LAN 侧全部 53 端口查询（IPv4/IPv6、UDP/TCP）透明重定向到本机 dnsmasq:53；AdGuardHome 默认模式为「作为 dnsmasq 上游服务器（含 53 端口全量劫持）」（原 53 端口劫持模式已合并并自动迁移，已移除 iptables 劫持与防火墙重载触发器）；exchange 模式自动补写 DHCP option 6；DoH/DoT/私人 DNS 不在拦截范围。"
     echo "- OAF 行为管理默认设置：TCP 连接重置=关闭、应用过滤=关闭、上网控制=关闭（首次生成 /etc/config/fwx 即为关闭状态）。"
     echo "- DDNSTO 页面展示优化：移除前端内部 1024px（max-w-5xl）最大宽度限制，使 DDNSTO 远程控制页面铺满 LuCI 内容区。"
