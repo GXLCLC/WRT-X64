@@ -16,7 +16,7 @@ TZ_CODE="${TZ_CODE:-CST-8}"               # 时区代码
 DEFAULT_THEME="${DEFAULT_THEME:-argon}"   # 默认 LuCI 主题（Argon）
 DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"     # 默认 LuCI 语言（简体中文）
 BUILD_OWNER="${BUILD_OWNER:-GXLCLC}"      # 构建者 GitHub 用户名（写入固件元数据与横幅）
-BUILD_TIME="$(date '+%Y-%m-%d %H:%M:%S %Z')"  # 构建时间（工作流 TZ=Asia/Shanghai）
+BUILD_TIME="$(date '+%Y-%m-%d %H:%M %Z')"     # 固件构建时间，精确到分钟（工作流 TZ=Asia/Shanghai）
 
 # 校验 LAN IP（工作流可选输入）：仅允许 192.168.xx.xx，且主机位不能为 0/255
 if [[ ! "${LAN_IP}" =~ ^192\.168\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || \
@@ -1082,6 +1082,140 @@ grep -qF ".max-w-5xl{max-width:none}" "${DDNSTO_JS}" || die "DDNSTO 页面宽度
 log "DDNSTO 页面已铺满内容区（.max-w-5xl 最大宽度限制由 64rem 改为 none）"
 
 
+# ---------------------- 3f. 状态概览页新增 CPU 温度 / CPU 使用率 ----------------------
+step "状态概览页增强：新增 CPU 温度（架构与目标平台之间）与 CPU 使用率（平均负载下方）"
+CPU_TEMP_SCRIPT="package/base-files/files/usr/libexec/cpu-temp"
+mkdir -p "$(dirname "${CPU_TEMP_SCRIPT}")"
+cat > "${CPU_TEMP_SCRIPT}" <<'EOF'
+#!/bin/sh
+# 输出 CPU 温度（毫摄氏度）：优先使用 CPU 专属 hwmon 驱动（coretemp/k10temp/zenpower/cpu_thermal），
+# 找不到时回退到第一个 thermal_zone；无传感器时无输出、退出码 0。
+found=0
+max=0
+for hw in /sys/class/hwmon/hwmon*; do
+	[ -r "$hw/name" ] || continue
+	name="$(cat "$hw/name" 2>/dev/null)"
+	case "$name" in
+		coretemp|k10temp|zenpower|cpu_thermal|cpu-thermal|soc_thermal|soc-thermal) ;;
+		*) continue ;;
+	esac
+	for f in "$hw"/temp*_input; do
+		[ -r "$f" ] || continue
+		v="$(cat "$f" 2>/dev/null)"
+		case "$v" in ''|*[!0-9-]*) continue ;; esac
+		found=1
+		[ "$v" -gt "$max" ] && max="$v"
+	done
+done
+if [ "$found" -eq 0 ]; then
+	for z in /sys/class/thermal/thermal_zone*/temp; do
+		[ -r "$z" ] || continue
+		v="$(cat "$z" 2>/dev/null)"
+		case "$v" in ''|*[!0-9-]*) continue ;; esac
+		max="$v"
+		found=1
+		break
+	done
+fi
+[ "$found" -eq 1 ] && [ "$max" -gt 0 ] && echo "$max"
+exit 0
+EOF
+chmod +x "${CPU_TEMP_SCRIPT}"
+grep -q 'coretemp|k10temp' "${CPU_TEMP_SCRIPT}" \
+    || die "CPU 温度采集脚本写入失败：${CPU_TEMP_SCRIPT}"
+
+LUCI_STATUS_JS="feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/10_system.js"
+LUCI_STATUS_ACL="feeds/luci/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-index.json"
+[[ -f "${LUCI_STATUS_JS}" ]] || die "未找到 LuCI 状态概览脚本：${LUCI_STATUS_JS}"
+[[ -f "${LUCI_STATUS_ACL}" ]] || die "未找到 LuCI 状态概览 ACL：${LUCI_STATUS_ACL}"
+
+python3 - "${LUCI_STATUS_JS}" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+
+if "cpuPrev" in text and "CPU 温度" in text:
+    print("status overview js already patched")
+    sys.exit(0)
+
+anchor = "var callSystemInfo=rpc.declare({object:'system',method:'info'});"
+helpers = anchor + (
+    "var cpuPrev=null;"
+    "function readCpuStat(str){if(!str)return null;var m=str.match(/^cpu\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)/m);if(!m)return null;var t=0;for(var i=1;i<=7;i++)t+=parseInt(m[i],10);return{t:t,idle:parseInt(m[4],10)+parseInt(m[5],10)};}"
+    "function calcCpuUsage(a,b){if(!a||!b)return null;var dt=b.t-a.t,di=b.idle-a.idle;if(dt<=0)return null;return Math.max(0,Math.min(100,100*(dt-di)/dt));}"
+)
+assert anchor in text, "未找到 callSystemInfo 锚点"
+text = text.replace(anchor, helpers, 1)
+
+old_load = "load:function(){return Promise.all([L.resolveDefault(callSystemBoard(),{}),L.resolveDefault(callSystemInfo(),{}),L.resolveDefault(callLuciVersion(),{revision:_('unknown version'),branch:'LuCI'}),L.resolveDefault(callGetUnixtime(),0),uci.load('system')]);},"
+new_load = (
+    "load:function(){"
+    "var tempCall=L.resolveDefault(fs.exec('/usr/libexec/cpu-temp',[]),null).then(function(r){return(r&&r.code===0&&r.stdout)?parseInt(String(r.stdout).trim(),10):null;}).catch(function(){return null;});"
+    "return Promise.all([L.resolveDefault(callSystemBoard(),{}),L.resolveDefault(callSystemInfo(),{}),L.resolveDefault(callLuciVersion(),{revision:_('unknown version'),branch:'LuCI'}),L.resolveDefault(callGetUnixtime(),0),uci.load('system'),L.resolveDefault(fs.read('/proc/stat'),''),tempCall]).then(function(res){"
+    "var cur=readCpuStat(res[5]);res.push(null);"
+    "if(!cur)return res;"
+    "if(cpuPrev){res[7]=calcCpuUsage(cpuPrev,cur);cpuPrev=cur;return res;}"
+    "return new Promise(function(resolve){setTimeout(resolve,300);}).then(function(){return L.resolveDefault(fs.read('/proc/stat'),'');}).then(function(s2){var cur2=readCpuStat(s2);if(cur2){res[7]=calcCpuUsage(cur,cur2);cpuPrev=cur2;}return res;});"
+    "});},"
+)
+assert old_load in text, "未找到 load 锚点"
+text = text.replace(old_load, new_load, 1)
+
+old_render = "render:function(data){var boardinfo=data[0],systeminfo=data[1],luciversion=data[2],unixtime=data[3];"
+new_render = (
+    "render:function(data){var boardinfo=data[0],systeminfo=data[1],luciversion=data[2],unixtime=data[3],cputemp=data[6],cpuusage=data[7];"
+    "var cputempstr=(typeof cputemp==='number'&&isFinite(cputemp)&&cputemp>0)?(cputemp/1000).toFixed(1)+' \u00b0C':null;"
+    "var cpuusagestr=(typeof cpuusage==='number'&&isFinite(cpuusage))?cpuusage.toFixed(1)+' %':null;"
+)
+assert old_render in text, "未找到 render 锚点"
+text = text.replace(old_render, new_render, 1)
+
+old_fields1 = "_('Architecture'),boardinfo.system,_('Target Platform'),"
+new_fields1 = "_('Architecture'),boardinfo.system,_('CPU 温度'),cputempstr,_('Target Platform'),"
+assert old_fields1 in text, "未找到 Architecture/Target Platform 锚点"
+text = text.replace(old_fields1, new_fields1, 1)
+
+old_fields2 = "_('Load Average'),Array.isArray(systeminfo.load)?'%.2f, %.2f, %.2f'.format(systeminfo.load[0]/65535.0,systeminfo.load[1]/65535.0,systeminfo.load[2]/65535.0):null];"
+new_fields2 = "_('Load Average'),Array.isArray(systeminfo.load)?'%.2f, %.2f, %.2f'.format(systeminfo.load[0]/65535.0,systeminfo.load[1]/65535.0,systeminfo.load[2]/65535.0):null,_('CPU usage (%)'),cpuusagestr];"
+assert old_fields2 in text, "未找到 Load Average 锚点"
+text = text.replace(old_fields2, new_fields2, 1)
+
+open(path, "w", encoding="utf-8", newline="\n").write(text)
+print("status overview js patched")
+PY
+grep -qF "CPU 温度" "${LUCI_STATUS_JS}" || die "状态概览 CPU 温度补丁未生效：${LUCI_STATUS_JS}"
+grep -qF "cpu-temp" "${LUCI_STATUS_JS}" || die "状态概览 CPU 温度采集调用未生效：${LUCI_STATUS_JS}"
+
+python3 - "${LUCI_STATUS_ACL}" <<'PY'
+import json, re, sys
+
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+if '"/usr/libexec/cpu-temp"' in text:
+    print("status overview acl already patched")
+    sys.exit(0)
+
+m = re.search(r'("/proc/sys/net/netfilter/nf_conntrack_max"\s*:\s*\[\s*"read"\s*\]),', text)
+assert m, "未找到 status overview ACL 的 nf_conntrack_max 锚点"
+insert = (
+    m.group(1)
+    + ',\n\t\t\t\t"/proc/stat": [ "read" ]'
+    + ',\n\t\t\t\t"/usr/libexec/cpu-temp": [ "exec" ],'
+)
+text = text[:m.start()] + insert + text[m.end():]
+
+old_ubus = '"file": [ "list", "read" ],'
+assert old_ubus in text, "未找到 status overview ACL 的 ubus file list/read 锚点"
+text = text.replace(old_ubus, '"file": [ "list", "read", "exec" ],', 1)
+
+json.loads(text)
+open(path, "w", encoding="utf-8", newline="\n").write(text)
+print("status overview acl patched")
+PY
+grep -qF "/usr/libexec/cpu-temp" "${LUCI_STATUS_ACL}" || die "状态概览 ACL 未放行 cpu-temp：${LUCI_STATUS_ACL}"
+log "状态概览页已增强：CPU 温度位于「架构」下方、「目标平台」上方；CPU 使用率位于「平均负载」下方；采集脚本 /usr/libexec/cpu-temp（优先 coretemp/k10temp 等 hwmon，回退 thermal_zone），ACL 已放行 /proc/stat 读取与 cpu-temp 执行"
+
 # ---------------------- 4. 移除官方默认包中不需要的组件 ------------------------
 step "从官方默认包清单移除 Design 主题 / KMS / FTP / IP-MAC 绑定 / Bootstrap 主题 / DDNS"
 TARGET_MK="include/target.mk"
@@ -1192,6 +1326,7 @@ log "主机名：${FW_HOSTNAME}"
 log "时区：${TZ_NAME}（${TZ_CODE}）"
 log "主题：${DEFAULT_THEME} / 语言：${DEFAULT_LANG}"
 log "构建信息：GitHub 用户=${BUILD_OWNER} / 构建时间=${BUILD_TIME}（状态概览固件版本同步显示）"
+log "状态概览增强：CPU 温度（架构下方/目标平台上方）与 CPU 使用率（平均负载下方）；构建时间精确到分钟"
 log "网络默认：LAN 不委派 IPv6 前缀 / 禁用 IPv6 前缀分配长度 / RA+NDP=relay、DHCPv6=disabled、移除 ra_flags；WAN 网关跃点=1；WAN 口持久 accept_ra=2（sysctl.d + hotplug + 首启）；WAN6 proto='dhcpv6'（reqaddress='try' / reqprefix='auto' / sourcefilter='0' / delegate='1'）/ DHCP 主接口=wan6 且 RA+DHCPv6+NDP=relay；odhcp6c 升级至上游 master 3f07195（2026-12-11，非阻塞 poll 主循环，修复仅 RA 上游 RA 饥饿）"
 log "主题默认：Argon 登录页样式=居中卡片、界面圆角=200%、品牌显示 argon.svg 图标 + TypoGraphica 字标（1.8rem）、壁纸来源=Bing"
 log "防火墙默认：输入+出站+转发=ACCEPT；firewall4 已打全锥形 NAT 补丁（默认 fullcone='1'，nftables fullcone 表达式 + kmod-nft-fullcone）；tcpcca 由 sysctl 实现 BBR；系统默认 TCP 拥塞控制=BBR"
