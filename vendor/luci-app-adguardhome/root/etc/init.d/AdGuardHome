@@ -26,9 +26,47 @@ ensure_dhcp_dns_option()
 	uci -q add_list dhcp.@dnsmasq[0].dhcp_option="6,$lan_ip"
 }
 
+set_private_ptr_resolver()
+{
+	# 同步 AdGuardHome 的私有反向 DNS 解析器与客户端 IP 反向查找：
+	# $1 为本机 dnsmasq 的 DNS 端口（exchange 模式下为 dnsmasq 实际端口，dnsmasq-upstream 模式为 53）
+	local ptr_port="$1"
+	[ -n "$ptr_port" ] || return 0
+	[ -f "$configpath" ] || return 0
+
+	awk -v p="$ptr_port" '
+	BEGIN { in_dns = 0; skip = 0; seen_rc = 0; seen_pp = 0; seen_lp = 0 }
+	/^dns:[[:space:]]*$/ { in_dns = 1; print; next }
+	in_dns && /^[^[:space:]]/ {
+		if (!seen_rc) { print "  resolve_clients: true"; seen_rc = 1 }
+		if (!seen_pp) { print "  use_private_ptr_resolvers: true"; seen_pp = 1 }
+		if (!seen_lp) { print "  local_ptr_upstreams:"; print "    - 127.0.0.1:" p; seen_lp = 1 }
+		in_dns = 0; skip = 0
+	}
+	in_dns && /^  resolve_clients:/ { print "  resolve_clients: true"; seen_rc = 1; next }
+	in_dns && /^  use_private_ptr_resolvers:/ { print "  use_private_ptr_resolvers: true"; seen_pp = 1; next }
+	in_dns && /^  local_ptr_upstreams:/ {
+		print "  local_ptr_upstreams:"
+		print "    - 127.0.0.1:" p
+		seen_lp = 1; skip = 1; next
+	}
+	skip && /^    - / { next }
+	{ skip = 0; print }
+	END {
+		if (in_dns) {
+			if (!seen_rc) { print "  resolve_clients: true"; seen_rc = 1 }
+			if (!seen_pp) { print "  use_private_ptr_resolvers: true"; seen_pp = 1 }
+			if (!seen_lp) { print "  local_ptr_upstreams:"; print "    - 127.0.0.1:" p; seen_lp = 1 }
+		}
+	}
+	' "$configpath" > "${configpath}.tmp" && mv "${configpath}.tmp" "$configpath"
+	chmod 600 "$configpath" 2>/dev/null
+}
+
 set_forward_dnsmasq()
 {
 	local PORT="$1"
+	set_private_ptr_resolver 53
 	local addr="127.0.0.1#$PORT"
 	local OLD_SERVER="$(uci get dhcp.@dnsmasq[0].server 2>/dev/null)"
 	echo "$OLD_SERVER" | grep -q "^$addr"
@@ -168,10 +206,12 @@ use_port53()
 	if [ "$dnsmasq_port" = "$AdGuardHome_PORT" ]; then
 		[ "$dnsmasq_port" = "53" ] && AdGuardHome_PORT="1745"
 	elif [ "$AdGuardHome_PORT" = "53" ]; then
+		set_private_ptr_resolver "$dnsmasq_port"
 		return
 	fi
 
 	config_editor "dns.port" "53" "$configpath"
+	set_private_ptr_resolver "$AdGuardHome_PORT"
 	uci set dhcp.@dnsmasq[0].port="$AdGuardHome_PORT"
 	ensure_dhcp_dns_option
 	uci commit dhcp
@@ -252,6 +292,11 @@ _do_redirect()
 		set_forward_dnsmasq "$AdGuardHome_PORT"
 	elif [ "$redirect" = "exchange" ] && [ "$(uci get dhcp.@dnsmasq[0].port 2>/dev/null)" = "53" ]; then
 		use_port53
+	fi
+
+	if [ "$redirect" = "exchange" ]; then
+		local dnsmasq_port="$(uci get dhcp.@dnsmasq[0].port 2>/dev/null)"
+		[ -n "$dnsmasq_port" ] && set_private_ptr_resolver "$dnsmasq_port"
 	fi
 }
 

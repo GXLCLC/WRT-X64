@@ -74,7 +74,7 @@ dns:
   local_domain_name: lan
   resolve_clients: true
   use_private_ptr_resolvers: true
-  local_ptr_upstreams: []
+  local_ptr_upstreams:/n    - 127.0.0.1:53
 tls:
   enabled: false
   server_name: ""

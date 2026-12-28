@@ -630,7 +630,7 @@ if uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
     uci -q commit firewall
 fi
 
-# SmartDNS 默认不勾选“自动代替 DNSMasq”，默认本地端口 6053，并预置 4 个上游 DNS 服务器
+# SmartDNS 默认不勾选“自动代替 DNSMasq”，默认本地端口 6053，并预置 4 个上游 DNS 服务器（阿里/腾讯/114/广西联通）
 if uci -q get smartdns.@smartdns[0] >/dev/null 2>&1; then
     uci -q set smartdns.@smartdns[0].auto_set_dnsmasq='0'
     uci -q set smartdns.@smartdns[0].port='6053'
@@ -659,11 +659,11 @@ if uci -q get smartdns.@smartdns[0] >/dev/null 2>&1; then
         uci -q set smartdns.dns114.name='114DNS'
         uci -q set smartdns.dns114.ip='114.114.114.114'
         uci -q set smartdns.dns114.type='udp'
-        uci -q set smartdns.cloudflare=server
-        uci -q set smartdns.cloudflare.enabled='1'
-        uci -q set smartdns.cloudflare.name='Cloudflare'
-        uci -q set smartdns.cloudflare.ip='1.1.1.1'
-        uci -q set smartdns.cloudflare.type='udp'
+        uci -q set smartdns.gxunicom=server
+        uci -q set smartdns.gxunicom.enabled='1'
+        uci -q set smartdns.gxunicom.name='广西联通DNS'
+        uci -q set smartdns.gxunicom.ip='221.7.128.68'
+        uci -q set smartdns.gxunicom.type='udp'
     fi
     uci -q commit smartdns
 fi
@@ -886,7 +886,7 @@ else
     warn "未找到 ${SD_JS}，跳过 SmartDNS 状态显示修复"
 fi
 
-step "修复 SmartDNS 表格表头重复（关闭说明行）并将默认本地端口设为 6053"
+step "修复 SmartDNS 表格表头重复、移除设置区重复的「常规设置」说明行，并设置默认本地端口 6053"
 if [[ -f "${SD_JS}" ]]; then
     python3 - "${SD_JS}" <<'PY'
 import re, sys
@@ -926,10 +926,20 @@ text, n_port = re.subn(
 )
 if n_port != 1:
     raise SystemExit("未找到 SmartDNS Local Port 默认值定义")
+
+# 3) 移除「设置」分区下重复的“常规设置”说明行（cbi-section-descr），下方已有同名标签页
+text, n_desc = re.subn(
+    r'(s\s*=\s*m\.section\(\s*form\.TypedSection\s*,\s*"smartdns"\s*,\s*_\(\s*"Settings"\s*\))\s*,\s*_\(\s*"General Settings"\s*\)\s*\)',
+    r'\1)',
+    text,
+    count=1,
+)
+if n_desc != 1:
+    print("smartdns section description anchor not found, skipped")
 open(path, "w", encoding="utf-8").write(text)
-print("smartdns nodescriptions patched:", patched, "port default patched:", n_port)
+print("smartdns nodescriptions patched:", patched, "port default patched:", n_port, "duplicate descr removed:", n_desc)
 PY
-    log "已关闭 SmartDNS 表格重复表头并设置默认本地端口 6053：${SD_JS}"
+    log "已关闭 SmartDNS 表格重复表头、移除设置区重复的「常规设置」说明行并设置默认本地端口 6053：${SD_JS}"
 else
     warn "未找到 ${SD_JS}，跳过 SmartDNS 表格与默认端口修复"
 fi
@@ -1225,7 +1235,7 @@ new_rv = (
     "\t\t    cputemp = data[6],\n"
     "\t\t    cpuusage = data[7];\n\n"
     "\t\tvar cputempstr = (typeof cputemp === 'number' && isFinite(cputemp) && cputemp > 0) ? (cputemp / 1000).toFixed(1) + ' °C' : null;\n"
-    "\t\tvar cpuusagestr = (typeof cpuusage === 'number' && isFinite(cpuusage)) ? cpuusage.toFixed(1) + ' %' : null;"
+    "\t\tvar cpuusagestr = (typeof cpuusage === 'number' && isFinite(cpuusage)) ? Math.round(cpuusage) + ' %' : null;"
 )
 text, n = pat_rv.subn(new_rv, text, count=1)
 assert n == 1, "未找到 unixtime = data[3] 锚点"
@@ -1386,14 +1396,14 @@ log "主机名：${FW_HOSTNAME}"
 log "时区：${TZ_NAME}（${TZ_CODE}）"
 log "主题：${DEFAULT_THEME} / 语言：${DEFAULT_LANG}"
 log "构建信息：GitHub 用户=${BUILD_OWNER} / 构建时间=${BUILD_TIME}（状态概览固件版本同步显示）"
-log "状态概览增强：温度（架构下方/目标平台上方）与 CPU 使用率（平均负载下方）；构建时间精确到分钟"
+log "状态概览增强：温度（架构下方/目标平台上方）与 CPU 使用率（平均负载下方，整数显示）；构建时间精确到分钟"
 log "网络默认：LAN 不委派 IPv6 前缀 / 禁用 IPv6 前缀分配长度 / RA+NDP=relay、DHCPv6=disabled、移除 ra_flags；WAN 网关跃点=1；WAN 口持久 accept_ra=2（sysctl.d + hotplug + 首启）；WAN6 proto='dhcpv6'（reqaddress='try' / reqprefix='auto' / sourcefilter='0' / delegate='1'）/ DHCP 主接口=wan6 且 RA+DHCPv6+NDP=relay；odhcp6c 升级至上游 master 3f07195（2026-12-11，非阻塞 poll 主循环，修复仅 RA 上游 RA 饥饿）"
 log "主题默认：Argon 登录页样式=居中卡片、界面圆角=200%、品牌显示 argon.svg 图标 + TypoGraphica 字标（1.8rem）、壁纸来源=Bing"
 log "防火墙默认：输入+出站+转发=ACCEPT；firewall4 已打全锥形 NAT 补丁（默认 fullcone='1'，nftables fullcone 表达式 + kmod-nft-fullcone）；tcpcca 由 sysctl 实现 BBR；系统默认 TCP 拥塞控制=BBR"
 log "IPv6 统计修复：/etc/hotplug.d/iface/91-lan-ipv6-prefix 按 WAN IPv6 前缀维护 br-lan 全局 /64 并重载 nlbwmon（Bandix 识别 LAN IPv6 网段 + nlbwmon 统计 IPv6 流量）"
 log "带宽监控修复：nlbwmon display.js 的 loadOUI() 不再请求外网 OUI 数据库（修复页面 SyntaxError 无法渲染）；nlbwmon-action 查询前探测控制套接字，失败时自动重启 nlbwmon 并重试；nlbwmon init 自动追加 WAN IPv6 /64 本地子网（修复 IPv6 流量漏计）"
-log "SmartDNS 默认：域名预加载=1 / 缓存过期服务=0 / 缓存大小=7777777 / 持久化缓存=0 / 域名 TTL 最小=120 最大=3600；nlbwmon 刷新间隔=30s"
-log "AdGuardHome 默认：无自定义域名（rewrites=[]）；EDNS 客户端子网=开、DNSSEC=开、缓存大小=7777777 字节、覆盖最小 TTL=120s、覆盖最大 TTL=3600s、乐观缓存=关；默认重定向模式=dnsmasq-upstream（作为 dnsmasq 上游服务器）"
+log "SmartDNS 默认：上游=阿里/腾讯/114/广西联通(221.7.128.68)（已移除 1.1.1.1）；域名预加载=1 / 缓存过期服务=0 / 缓存大小=7777777 / 持久化缓存=0 / 域名 TTL 最小=120 最大=3600；nlbwmon 刷新间隔=30s"
+log "AdGuardHome 默认：无自定义域名（rewrites=[]）；EDNS 客户端子网=开、DNSSEC=开、缓存大小=7777777 字节、覆盖最小 TTL=120s、覆盖最大 TTL=3600s、乐观缓存=关；私有反向 DNS 解析器=开、客户端 IP 地址反向查找=开、私有反向 DNS 服务器自动指向本机 dnsmasq（dnsmasq-upstream=127.0.0.1:53，exchange=127.0.0.1:<dnsmasq端口>）；默认重定向模式=dnsmasq-upstream（作为 dnsmasq 上游服务器）"
 log "DNS 防绕过：fw4 nftables 将 LAN 侧全部 53 端口请求（IPv4/IPv6、UDP/TCP）透明重定向到本机 dnsmasq:53；DHCP option 6 显式通告 LAN IP=${LAN_IP}"
 log "AdGuardHome 默认拦截清单：仅保留 GXLCLC/Ad-blocking-list 推荐的 3 个清单"
 log "OAF 默认：TCP 连接重置=关 / 应用过滤=关 / 上网控制=关"
