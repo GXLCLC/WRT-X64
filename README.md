@@ -59,11 +59,12 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 以下默认配置由 `03-apply-defaults.sh` 直接写入源码与首启 `uci-defaults`，详细根因与实现见脚本内注释：
 
 - **账户与网络**：空密码；防火墙 input/output/forward 全 ACCEPT；全锥形 NAT（`firewall.@defaults[0].fullcone='1'`）与 TCP BBR（`/etc/sysctl.d/99-custom-bbr.conf` + Turbo ACC）默认启用；WAN 网关跃点 `1`；WAN 口持久 `accept_ra=2`。
+- **dnsmasq DNS 限制**：最大 EDNS0 数据包 `1232`、最大并发查询 `300`、DNS 查询缓存 `1000` 条、最小缓存 TTL `120` 秒、最大缓存 TTL `3600` 秒。
 - **IPv6**：LAN 为 RA/NDP relay、DHCPv6 关闭；WAN6 保持 `proto='dhcpv6'`（`reqaddress='try'`、`reqprefix='auto'`、`sourcefilter='0'`、`delegate='1'`）；`dhcp.wan6` 作为 odhcpd relay 主接口；`odhcp6c` 升级至上游 `3f07195`（2026-12-11，非阻塞 `poll()` 主循环，修复仅 RA 上游时的 RA 饥饿，保留 `-DUBUS=1`）。
 - **组件裁剪**：移除 Design 主题、KMS（vlmcsd）、FTP（vsftpd）、IP/MAC 绑定（arpbind）、Bootstrap 主题（保留 Argon）、DDNS；去除 `luci-light` 等集合包对 bootstrap 的强依赖；mwan3 仅保留 `rule`/`globals`。
 - **外观与状态概览**：Argon 登录页居中卡片、圆角 200%、显示 `vendor/argon/argon.svg` 图标、壁纸 Bing；概览页在「架构」下方新增「温度」（`/usr/libexec/cpu-temp`，hwmon 优先、thermal_zone 回退，显示 `xx.x °C`）、在「平均负载」下方新增「CPU 使用率（%）」（`/proc/stat` 采样差值，整数显示）；固件版本追加 `by 构建者 (Build: YYYY-MM-DD HH:MM TZ)`（同步写入 `openwrt_release`、`os-release`、`/etc/banner`）。
 - **SmartDNS**：不自动代替 DNSMasq；4 个 UDP 上游——阿里 `223.5.5.5`、腾讯 `119.29.29.29`、114 `114.114.114.114`、广西联通 `221.7.128.68`（已移除 `1.1.1.1`）；预加载开、过期服务关、缓存 `7777777`、持久化关、TTL `120~3600`；修复状态误判与设置区重复标题。
-- **AdGuardHome**：仅保留 3 个推荐拦截清单，`rewrites: []`、`user_rules: []`；EDNS 客户端子网开、DNSSEC 开、缓存 `7777777`、TTL `120~3600`、乐观缓存关；默认重定向 `dnsmasq-upstream`（原 `redirect` 模式已合并并自动迁移）；fw4 将 LAN 全部 53 端口（IPv4/IPv6、UDP/TCP）透明重定向到 dnsmasq:53；`exchange` 模式自动补写 DHCP option 6；私有反向 DNS 解析器与客户端 IP 反向查找默认开启并随模式自动指向 dnsmasq 端口。
+- **AdGuardHome**：仅保留 3 个推荐拦截清单，`rewrites: []`、`user_rules: []`；EDNS 客户端子网开、DNSSEC 开、缓存 `7777777`、TTL `120~3600`、乐观缓存关；后备 DNS `223.5.5.5`、拦截响应 TTL `30` 秒；查询日志与统计的忽略域名开启并默认包含 `||wpad.lan^`、`||*.in-addr.arpa^`、`||*.ip6.arpa^`；默认重定向 `dnsmasq-upstream`（原 `redirect` 模式已合并并自动迁移）；fw4 将 LAN 全部 53 端口（IPv4/IPv6、UDP/TCP）透明重定向到 dnsmasq:53；`exchange` 模式自动补写 DHCP option 6；私有反向 DNS 解析器与客户端 IP 反向查找默认开启并随模式自动指向 dnsmasq 端口。
 - **OAF / DDNSTO**：OAF 强制使用 kenzok8 同套版本，默认关闭 TCP 连接重置、应用过滤、上网控制；DDNSTO 已解除页面 `max-w-5xl` 宽度限制并补充下载备用镜像。
 - **带宽监控**：修复 nlbwmon 页面 `SyntaxError`（离线 OUI）、IPv6 漏计（WAN `/64` 注入 + 30s 刷新）、`nft_fullcone` 误清 ctnetlink notifier 问题；新增 `91-lan-ipv6-prefix` 热插拔维护 `br-lan` 前缀。
 
