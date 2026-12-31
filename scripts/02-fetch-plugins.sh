@@ -240,6 +240,24 @@ done
    && -f "package/custom/fullconenat-nft/src/Makefile" ]] \
     || die "内置 fullconenat-nft 源码不完整：package/custom/fullconenat-nft/src/（请确认 vendor/fullconenat-nft/src 已随仓库提交）"
 
+# ------------------- 阶段 2c：SmartDNS 原作者打包定义（启用 smartdns-ui） ----------
+step "阶段 2c：替换官方 feeds 的 SmartDNS Makefile 为 pymumu/openwrt-smartdns（同时构建 smartdns 与 smartdns-ui）"
+SD_FEED_DIR="${OPENWRT_ROOT}/feeds/packages/net/smartdns"
+SD_MAKEFILE_SRC="${BUILDER_ROOT}/vendor/pymumu-smartdns/Makefile"
+[[ -d "${SD_FEED_DIR}" ]] || die "未找到官方 Feeds 的 SmartDNS 包目录：${SD_FEED_DIR}"
+[[ -f "${SD_MAKEFILE_SRC}" ]] || die "缺少内置 SmartDNS 原作者打包定义：${SD_MAKEFILE_SRC}"
+cp -f "${SD_MAKEFILE_SRC}" "${SD_FEED_DIR}/Makefile"
+grep -q 'define Package/smartdns-ui' "${SD_FEED_DIR}/Makefile" \
+    || die "SmartDNS Makefile 替换后缺少 Package/smartdns-ui 定义：${SD_FEED_DIR}/Makefile"
+grep -q 'SMARTDNS_WEBUI_SOURCE' "${SD_FEED_DIR}/Makefile" \
+    || die "SmartDNS Makefile 替换后缺少 smartdns-webui 源码定义：${SD_FEED_DIR}/Makefile"
+SD_VER="$(sed -n 's/^PKG_VERSION:=[[:space:]]*//p' "${SD_FEED_DIR}/Makefile" | head -n 1)"
+SD_COMMIT="$(sed -n 's/^PKG_SOURCE_VERSION:=[[:space:]]*//p' "${SD_FEED_DIR}/Makefile" | head -n 1)"
+SD_UI_VER="$(sed -n 's/^SMARTDNS_WEBUI_SOURCE_VERSION:=[[:space:]]*//p' "${SD_FEED_DIR}/Makefile" | head -n 1)"
+[[ -n "${SD_VER}" && -n "${SD_COMMIT}" && -n "${SD_UI_VER}" ]] \
+    || die "无法从 SmartDNS Makefile 解析核心/UI 版本（PKG_VERSION / PKG_SOURCE_VERSION / SMARTDNS_WEBUI_SOURCE_VERSION）"
+log "已替换 SmartDNS 打包定义：核心 ${SD_VER}（source commit ${SD_COMMIT}），webui commit ${SD_UI_VER}"
+
 # ------------------- 阶段 3：结果汇总 ----------------------------------------
 if [[ "${#FAILED[@]}" -gt 0 ]]; then
     step "阶段 3：拉取失败汇总"
@@ -449,6 +467,8 @@ grep -qE 'KernelPackage/tcp-bbr' package/kernel/linux/modules/netsupport.mk \
     || die "缺少 feeds/luci/luci.mk（LuCI 插件无法构建），请确认 luci feed 已正确更新安装。"
 [[ -f feeds/packages/lang/rust/rust-values.mk ]] \
     || die "缺少 feeds/packages/lang/rust/rust-values.mk（Bandix 后端 Makefile 依赖该映射文件）。"
+[[ -f feeds/packages/lang/rust/rust-package.mk ]] \
+    || die "缺少 feeds/packages/lang/rust/rust-package.mk（smartdns-ui Rust 插件构建必需）。"
 [[ -n "$(find -L package/custom -maxdepth 6 -type f -path '*/luci-app-bandix/Makefile' 2>/dev/null)" ]] \
     || die "未找到 luci-app-bandix/Makefile，Bandix 前端插件目录不完整。"
 

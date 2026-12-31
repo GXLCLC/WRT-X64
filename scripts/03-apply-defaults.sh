@@ -641,6 +641,9 @@ fi
 if uci -q get smartdns.@smartdns[0] >/dev/null 2>&1; then
     uci -q set smartdns.@smartdns[0].auto_set_dnsmasq='0'
     uci -q set smartdns.@smartdns[0].port='6053'
+    # SmartDNS 仪表盘（smartdns-ui 插件）：默认开启，监听 6080（默认账号 admin / password）
+    uci -q set smartdns.@smartdns[0].ui='1'
+    uci -q set smartdns.@smartdns[0].ui_port='6080'
     # SmartDNS 高级设置默认项（仅设置指定项，其余保持默认）：
     # 勾选域名预加载 / 不勾选缓存过期服务 / 缓存大小 7777777 / 不勾选持久化缓存 /
     # 域名 TTL 最小值 120 / 最大值 3600
@@ -1421,7 +1424,7 @@ log "防火墙默认：输入+出站+转发=ACCEPT；firewall4 已打全锥形 N
 log "IPv6 统计修复：/etc/hotplug.d/iface/91-lan-ipv6-prefix 按 WAN IPv6 前缀维护 br-lan 全局 /64 并重载 nlbwmon（Bandix 识别 LAN IPv6 网段 + nlbwmon 统计 IPv6 流量）"
 log "带宽监控修复：nlbwmon display.js 的 loadOUI() 不再请求外网 OUI 数据库（修复页面 SyntaxError 无法渲染）；nlbwmon-action 查询前探测控制套接字，失败时自动重启 nlbwmon 并重试；nlbwmon init 自动追加 WAN IPv6 /64 本地子网（修复 IPv6 流量漏计）"
 log "Bandix 默认：offline_timeout=120s、邻居表周期清理=开（traffic_neighbor_flush_interval=120s），避免 STALE 邻居条目导致离线设备一直显示在线"
-log "SmartDNS 默认：上游=阿里/腾讯/114/广西联通(221.7.128.68)（已移除 1.1.1.1）；域名预加载=1 / 缓存过期服务=0 / 缓存大小=7777777 / 持久化缓存=0 / 域名 TTL 最小=120 最大=3600；nlbwmon 刷新间隔=30s"
+log "SmartDNS 默认：上游=阿里/腾讯/114/广西联通(221.7.128.68)（已移除 1.1.1.1）；域名预加载=1 / 缓存过期服务=0 / 缓存大小=7777777 / 持久化缓存=0 / 域名 TTL 最小=120 最大=3600；仪表盘 smartdns-ui=开（ui_port=6080）；nlbwmon 刷新间隔=30s"
 log "AdGuardHome 默认：无自定义域名（rewrites=[]）；EDNS 客户端子网=开、DNSSEC=开、缓存大小=7777777 字节、覆盖最小 TTL=120s、覆盖最大 TTL=3600s、乐观缓存=关；后备 DNS=223.5.5.5；拦截响应 TTL=30s；查询日志与统计忽略域名=开启（||wpad.lan^、||*.in-addr.arpa^、||*.ip6.arpa^）；私有反向 DNS 解析器=开、客户端 IP 地址反向查找=开、私有反向 DNS 服务器自动指向本机 dnsmasq（dnsmasq-upstream=127.0.0.1:53，exchange=127.0.0.1:<dnsmasq端口>）；默认重定向模式=dnsmasq-upstream（作为 dnsmasq 上游服务器）"
 log "DNS 防绕过：fw4 nftables 将 LAN 侧全部 53 端口请求（IPv4/IPv6、UDP/TCP）透明重定向到本机 dnsmasq:53；DHCP option 6 显式通告 LAN IP=${LAN_IP}"
 log "dnsmasq 限制默认：EDNS0 数据包大小=1232、最大并发查询数=300、缓存条目=1000、最小缓存 TTL=120s、最大缓存 TTL=3600s"
