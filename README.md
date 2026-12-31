@@ -21,7 +21,7 @@
 .
 ├── .github/workflows/build-openwrt-x86-64.yml # 工作流（仅 workflow_dispatch）
 ├── config/X86_64.config                      # 插件、驱动、镜像配置（增删插件改这里）
-├── vendor/                                   # 内置包：adguardhome / luci-app-adguardhome / fullconenat-nft / pymumu-smartdns（打包定义）及 argon/argon.svg
+├── vendor/                                   # 内置包：adguardhome / luci-app-adguardhome / fullconenat-nft / pymumu-smartdns（打包定义）/ pymumu-luci-app-smartdns（LuCI 面板）及 argon/argon.svg
 ├── patches/fullcone/                         # 全锥形 NAT 补丁（libnftnl / nftables / firewall4）
 └── scripts/
     ├── lib/common.sh                         # 公共函数（日志/校验/稀疏克隆等）
@@ -63,14 +63,14 @@ DEFAULT_LANG="${DEFAULT_LANG:-zh_cn}"      # 默认 LuCI 语言
 - **IPv6**：LAN 为 RA/NDP relay、DHCPv6 关闭；WAN6 保持 `proto='dhcpv6'`（`reqaddress='try'`、`reqprefix='auto'`、`sourcefilter='0'`、`delegate='1'`）；`dhcp.wan6` 作为 odhcpd relay 主接口；`odhcp6c` 升级至上游 `3f07195`（2026-12-11，非阻塞 `poll()` 主循环，修复仅 RA 上游时的 RA 饥饿，保留 `-DUBUS=1`）。
 - **组件裁剪**：移除 Design 主题、KMS（vlmcsd）、FTP（vsftpd）、IP/MAC 绑定（arpbind）、Bootstrap 主题（保留 Argon）、DDNS；去除 `luci-light` 等集合包对 bootstrap 的强依赖；mwan3 仅保留 `rule`/`globals`。
 - **外观与状态概览**：Argon 登录页居中卡片、圆角 200%、显示 `vendor/argon/argon.svg` 图标、壁纸 Bing；概览页在「架构」下方新增「温度」（`/usr/libexec/cpu-temp`，hwmon 优先、thermal_zone 回退，显示 `xx.x °C`）、在「平均负载」下方新增「CPU 使用率（%）」（`/proc/stat` 采样差值，整数显示）；固件版本追加 `by 构建者 (Build: YYYY-MM-DD HH:MM TZ)`（同步写入 `openwrt_release`、`os-release`、`/etc/banner`）。
-- **SmartDNS**：不自动代替 DNSMasq；4 个 UDP 上游——阿里 `223.5.5.5`、腾讯 `119.29.29.29`、114 `114.114.114.114`、广西联通 `221.7.128.68`（已移除 `1.1.1.1`）；预加载开、过期服务关、缓存 `7777777`、持久化关、TTL `120~3600`；修复状态误判与设置区重复标题；默认开启 `smartdns-ui` 仪表盘（`ui='1'`、`ui_port='6080'`，访问 `http://路由器IP:6080`，默认账号 `admin / password`）。
+- **SmartDNS**：不自动代替 DNSMasq；4 个 UDP 上游——阿里 `223.5.5.5`、腾讯 `119.29.29.29`、114 `114.114.114.114`、广西联通 `221.7.128.68`（已移除 `1.1.1.1`）；预加载开、过期服务关、缓存 `7777777`、持久化关、TTL `120~3600`；默认开启 `smartdns-ui` 仪表盘（`ui='1'`、`ui_port='6080'`，访问 `http://路由器IP:6080`，默认账号 `admin / password`）；LuCI 面板使用作者版 `pymumu/luci-app-smartdns`：状态栏显示「打开 Web UI」按钮，常规设置提供「启用 Web UI」「Web UI 端口」选项及日志页。
 - **AdGuardHome**：仅保留 3 个推荐拦截清单，`rewrites: []`、`user_rules: []`；EDNS 客户端子网开、DNSSEC 开、缓存 `7777777`、TTL `120~3600`、乐观缓存关；后备 DNS `223.5.5.5`、拦截响应 TTL `30` 秒；查询日志与统计的忽略域名开启并默认包含 `||wpad.lan^`、`||*.in-addr.arpa^`、`||*.ip6.arpa^`；默认重定向 `dnsmasq-upstream`（原 `redirect` 模式已合并并自动迁移）；fw4 将 LAN 全部 53 端口（IPv4/IPv6、UDP/TCP）透明重定向到 dnsmasq:53；`exchange` 模式自动补写 DHCP option 6；私有反向 DNS 解析器与客户端 IP 反向查找默认开启并随模式自动指向 dnsmasq 端口。
 - **OAF / DDNSTO**：OAF 强制使用 kenzok8 同套版本，默认关闭 TCP 连接重置、应用过滤、上网控制；DDNSTO 已解除页面 `max-w-5xl` 宽度限制并补充下载备用镜像。
 - **带宽监控**：修复 nlbwmon 页面 `SyntaxError`（离线 OUI）、IPv6 漏计（WAN `/64` 注入 + 30s 刷新）、`nft_fullcone` 误清 ctnetlink notifier 问题；新增 `91-lan-ipv6-prefix` 热插拔维护 `br-lan` 前缀。
 
 ## 五、预装插件（15 项）与排障工具
 
-1. `luci-app-smartdns`（含 `smartdns` + `smartdns-ui` 仪表盘；打包定义使用 `pymumu/openwrt-smartdns`，核心 48.5.20261230 + `smartdns-webui`；不自动代替 DNSMasq）
+1. `luci-app-smartdns`（LuCI 面板使用 `pymumu/luci-app-smartdns` 48.5，含 `smartdns` + `smartdns-ui` 仪表盘；打包定义使用 `pymumu/openwrt-smartdns`，核心 48.5.20261230 + `smartdns-webui`；不自动代替 DNSMasq）
 2. `luci-app-ddnsto`（含 `ddnsto`，默认中文）
 3. `luci-app-adguardhome`（内置 kenzok8 版：面板 + `adguardhome` 1.0.3 + 完整依赖；构建时 Go 指向 1.27 / `golang1.27` 1.27.5；修复开关保存导致服务停用等 Bug）
 4. `luci-app-oaf`（kenzok8 同套：`luci-app-oaf` + `appfilter` + `kmod-oaf`，修复用户列表/状态加载失败）
@@ -112,7 +112,7 @@ src-git routing  https://github.com/openwrt/routing.git;openwrt-25.12
 - **严格编译与校验**：`06-build.sh` 不带 `-k`，任意包报错即终止；`07-verify.sh` 校验镜像存在、gzip/squashfs 完整性、分区与 rootfs ≥ 2G、全部 kmod 与内核匹配、`kmod-oaf` / `kmod-nft-fullcone` 在场，任一失败即终止。
 - **全锥形 NAT**：`patches/fullcone/` 针对 libnftnl 1.3.1、nftables 1.1.6、firewall4 注入 fullcone 支持；`vendor/fullconenat-nft` 基于上游 `07d93b6` 并已适配 Linux 6.12 函数签名、端口范围/标志、去除 `-Werror`，同时修复单 conntrack notifier 槽位冲突（`nft_fullcone` 不再注册/注销 conntrack notifier，改用惰性回收）。
 - **AdGuardHome**：`vendor/` 内置核心 1.0.3 与 kenzok8 面板；修复 `enable_switch.htm` 缺少 `cbi.cbe.*` 导致保存后删除 `enabled` 的问题（改用 `Value` 持久化 + reload trigger）；重定向模式合并为 `dnsmasq-upstream` / `exchange`，移除 iptables 劫持、`firewall.start` 与防火墙重载触发；默认前缀补丁见 `/usr/share/nftables.d/chain-post/dstnat/30-dns-hijack.nft`。
-- **SmartDNS / Argon / DDNSTO**：修补 SmartDNS 状态轮询（`Promise.all` 数组误判）与重复说明行；Argon 同步上游 3.2.3 并覆盖登录图标；DDNSTO 将 `.max-w-5xl` 宽度限制改为 `none`。
+- **SmartDNS / Argon / DDNSTO**：SmartDNS 的 `smartdns` 打包定义与 `luci-app-smartdns` 面板均替换为作者版（`vendor/pymumu-smartdns/Makefile`、`vendor/pymumu-luci-app-smartdns/`，commit `8eaf422`），LuCI 中提供 Web UI 开关、端口与「打开 Web UI」入口；Argon 同步上游 3.2.3 并覆盖登录图标；DDNSTO 将 `.max-w-5xl` 宽度限制改为 `none`。
 - **带宽监控**：`display.js` 的 `loadOUI()` 改为不再请求外网；`nlbwmon-action` 控制套接字无响应时自动重启 nlbwmon；nlbwmon init 自动追加 WAN IPv6 `/64` 子网；`91-lan-ipv6-prefix` 热插拔按默认路由前缀维护 `br-lan` 的 `/64` 地址并重载 nlbwmon。Bandix 默认 `offline_timeout=120s`、开启邻居表周期清理（`traffic_neighbor_flush_enable=1`、`traffic_neighbor_flush_interval=120s`），避免 STALE 邻居条目导致离线设备一直显示在线。注意 nlbwmon 只统计 WAN 侧会话，对比 Bandix 应看 `w_*` 而非含 LAN 的 `t_*`。
 - **配置增删插件**：编辑 [config/X86_64.config](config/X86_64.config)（`CONFIG_PACKAGE_<包名>=y`）；非 Feeds 包需在 [scripts/02-fetch-plugins.sh](scripts/02-fetch-plugins.sh) 的 `ENTRIES` 中补充候选源。
 
@@ -122,7 +122,7 @@ src-git routing  https://github.com/openwrt/routing.git;openwrt-25.12
 - 仅编译并上传 squashfs `img.gz`，ext4/iso/qcow2/vmdk/vdi/vhdx 均已关闭。
 - `kmod-oaf` 与 `luci-app-oaf` / `appfilter` 必须使用 kenzok8 同一套源码；当前 25.12 内核为 6.12，不触发 6.15+/6.17+ 的定时器适配分支。
 - `scripts/03-apply-defaults.sh` 包含大量基于上游文本锚点的修补；上游源码格式变化可能导致编译失败，需结合失败日志与离线模拟更新锚点。
-- SmartDNS 采用 `pymumu/openwrt-smartdns` 打包定义（覆盖官方 feeds 的 `net/smartdns/Makefile`）：构建需要 Rust（`rust/host` + `rust-package.mk`）、`libclang-dev` 与 Node.js 22/npm（`smartdns-webui` 使用 Next.js 16，要求 Node >= 20.9）；工作流已通过 `actions/setup-node@v4` 安装 Node 22。`smartdns-ui` 默认账号为 `admin / password`，且默认监听 `[::]:6080`，公网使用请修改密码或限制 WAN 访问。
+- SmartDNS 采用 `pymumu/openwrt-smartdns` 打包定义（覆盖官方 feeds 的 `net/smartdns/Makefile`）与 `pymumu/luci-app-smartdns` 面板（覆盖官方 feeds 的 `luci/applications/luci-app-smartdns`）：构建需要 Rust（`rust/host` + `rust-package.mk`）、`libclang-dev` 与 Node.js 22/npm（`smartdns-webui` 使用 Next.js 16，要求 Node >= 20.9）；工作流已通过 `actions/setup-node@v4` 安装 Node 22。`smartdns-ui` 默认账号为 `admin / password`，且默认监听 `[::]:6080`，公网使用请修改密码或限制 WAN 访问。
 
 ## 九、许可证
 
@@ -162,7 +162,7 @@ src-git routing  https://github.com/openwrt/routing.git;openwrt-25.12
 
 | 插件 / 组件 | 原作者 / 维护者 | 原始项目或源码链接 | 致谢说明 |
 |---|---|---|---|
-| SmartDNS（`smartdns`、`smartdns-ui`、`smartdns-webui`、`luci-app-smartdns`） | pymumu 及贡献者 | https://github.com/pymumu/smartdns ；https://github.com/pymumu/openwrt-smartdns ；https://github.com/pymumu/smartdns-webui ；https://github.com/pymumu/luci-app-smartdns | 核心与仪表盘打包定义来自 `pymumu/openwrt-smartdns`（`vendor/pymumu-smartdns/Makefile`，核心 48.5.20261230、webui commit 6760546）；`luci-app-smartdns` 仍来自 OpenWrt 官方 luci feed；本仓库修复状态误判、重复标题并调整默认配置。 |
+| SmartDNS（`smartdns`、`smartdns-ui`、`smartdns-webui`、`luci-app-smartdns`） | pymumu 及贡献者 | https://github.com/pymumu/smartdns ；https://github.com/pymumu/openwrt-smartdns ；https://github.com/pymumu/smartdns-webui ；https://github.com/pymumu/luci-app-smartdns | 核心与仪表盘打包定义来自 `pymumu/openwrt-smartdns`（`vendor/pymumu-smartdns/Makefile`，核心 48.5.20261230、webui commit 6760546）；LuCI 面板来自 `pymumu/luci-app-smartdns`（`vendor/pymumu-luci-app-smartdns/`，commit 8eaf422，替换官方 feeds 旧版 1.2023.42），提供 Web UI 开关、端口与打开入口；本仓库调整默认配置并将默认本地端口设为 6053。 |
 | Bandix（`luci-app-bandix`、`bandix`） | timsaya | https://github.com/timsaya/luci-app-bandix ；https://github.com/timsaya/openwrt-bandix | 流量监控；用于与修复后的 nlbwmon 交叉验证。 |
 | EasyTier（`luci-app-easytier`、`easytier`） | EasyTier 项目及贡献者（具体个人作者：待补充） | https://github.com/EasyTier/EasyTier ；https://github.com/EasyTier/luci-app-easytier | 异地组网。 |
 | OpenAppFilter / OAF | 原作者 destan19 及贡献者；kenzok8 打包 | https://github.com/destan19/OpenAppFilter | 强制使用 kenzok8 完整版本以保证 ubus `fwx` 一致。 |

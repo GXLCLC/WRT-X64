@@ -874,96 +874,34 @@ else
     die "未找到 ${NLBW_INIT}，无法修复 IPv6 流量漏计（请确认 luci-app-nlbwmon 已由官方 luci feed 提供）"
 fi
 
-# ---------------------- 3b. 修复 SmartDNS 状态显示误判 -------------------------
-step "修复 luci-app-smartdns 状态轮询 Bug（Promise.all 返回数组恒为真，导致未启用也显示运行中）"
+# ---------------------- 3b. SmartDNS 面板（pymumu 版）默认本地端口 -----------------
+step "适配 pymumu 版 luci-app-smartdns：默认本地端口 53 -> 6053（Web UI 开关 / 端口 / 打开入口由 pymumu 面板与首启默认配置提供）"
 SD_JS="feeds/luci/applications/luci-app-smartdns/htdocs/luci-static/resources/view/smartdns/smartdns.js"
-if [[ -f "${SD_JS}" ]]; then
-    python3 - "${SD_JS}" <<'PY'
-import re, sys
-
-path = sys.argv[1]
-text = open(path, "r", encoding="utf-8").read()
-new_text, count = re.subn(
-    r"function smartdnsServiceStatus\(\)\s*\{\s*return Promise\.all\(\[\s*getServiceStatus\(\)\s*\]\);\s*\}",
-    "function smartdnsServiceStatus() {\n\treturn getServiceStatus();\n}",
-    text,
-)
-if count:
-    text = new_text
-# 额外兜底：即使上游改回 Promise.all 返回数组，也正确取第一项
-new_text2, count2 = re.subn(
-    r"(view\.innerHTML\s*=\s*smartdnsRenderStatus\()res(\))",
-    r"\1Array.isArray(res) ? res[0] : res\2",
-    text,
-)
-if count2:
-    text = new_text2
-if count or count2:
-    open(path, "w", encoding="utf-8").write(text)
-print("smartdns status patch:", count, count2)
-PY
-    log "已修复 SmartDNS 状态显示误判：${SD_JS}"
-else
-    warn "未找到 ${SD_JS}，跳过 SmartDNS 状态显示修复"
-fi
-
-step "修复 SmartDNS 表格表头重复、移除设置区重复的「常规设置」说明行，并设置默认本地端口 6053"
-if [[ -f "${SD_JS}" ]]; then
-    python3 - "${SD_JS}" <<'PY'
+[[ -f "${SD_JS}" ]] || die "未找到 ${SD_JS}（请确认 02 阶段 2d 已用 pymumu 版替换 luci-app-smartdns）"
+python3 - "${SD_JS}" <<'PY'
 import re, sys
 
 path = sys.argv[1]
 text = open(path, "r", encoding="utf-8").read()
 
-# 1) 关闭各 GridSection 的说明行：新版 LuCI 会把 option.description 渲染成额外一行，
-#    在 Argon 下与表头样式相同，表现为表头“启用 / DNS服务器名称 / ip / 端口 / 类型 / 服务器组”重复
-anchors = [
-    ('s = m.section(form.GridSection, "server",', "s"),
-    ("o = s.taboption('files', form.SectionValue, '__files__', form.GridSection, 'download-file',", "ss"),
-    ("o = s.taboption('domain-rule-list', form.SectionValue, '__domain-rule-list__', form.GridSection, 'domain-rule-list',", "ss"),
-    ("o = s.taboption('ip-rule-list', form.SectionValue, '__ip-rule-list__', form.GridSection, 'ip-rule-list',", "ss"),
-]
-patched = 0
-for anchor, var in anchors:
-    pos = text.find(anchor)
-    if pos < 0:
-        # OpenWrt 25.12 官方 luci-app-smartdns 已移除部分旧表格（如 ip-rule-list），缺失即跳过
-        print(f"smartdns table anchor not found, skipped: {anchor[:48]}")
-        continue
-    m = re.search(rf"(?m)^[ \t]*{re.escape(var)}\.sortable = true;[ \t]*$", text[pos:])
-    if not m:
-        print(f"smartdns sortable not found, skipped: {anchor[:48]}")
-        continue
-    insert_at = pos + m.end()
-    if f"{var}.nodescriptions = true;" not in text[insert_at:insert_at + 160]:
-        text = text[:insert_at] + f"\n\t\t{var}.nodescriptions = true;" + text[insert_at:]
-        patched += 1
+# pymumu 版（48.5）为整体重写版：已内置 Web UI 集成（ui / ui_port / Open Web UI / 日志页），
+# 且不再有官方旧版（1.2023.42）的 Promise.all 状态误判与 GridSection 重复表头问题；
+# 因此旧补丁全部移除，仅保留「本地端口默认 53 -> 6053」这一默认值调整。
+if "Open Web UI" not in text or "ui_port" not in text:
+    raise SystemExit("当前 smartdns.js 不含 Web UI 集成（Open Web UI / ui_port），不是 pymumu 版，请检查 02 阶段 2d")
 
-# 2) 默认本地端口 53 -> 6053
 text, n_port = re.subn(
-    r'(form\.Value, "port", _\("Local Port"\),[\s\S]*?o\.placeholder = )53(;\s*\n\s*o\.default = )53;',
+    r'(form\.Value, "port", _\("Local Port"\),[\s\S]*?o\.placeholder = )(?:53|6053)(;\s*\n\s*o\.default = )(?:53|6053);',
     r'\g<1>6053\g<2>6053;',
     text,
 )
 if n_port != 1:
-    raise SystemExit("未找到 SmartDNS Local Port 默认值定义")
-
-# 3) 移除「设置」分区下重复的“常规设置”说明行（cbi-section-descr），下方已有同名标签页
-text, n_desc = re.subn(
-    r'(s\s*=\s*m\.section\(\s*form\.TypedSection\s*,\s*"smartdns"\s*,\s*_\(\s*"Settings"\s*\))\s*,\s*_\(\s*"General Settings"\s*\)\s*\)',
-    r'\1)',
-    text,
-    count=1,
-)
-if n_desc != 1:
-    print("smartdns section description anchor not found, skipped")
+    raise SystemExit("未找到 SmartDNS Local Port 默认值定义（期望 1 处，实际 %d 处）" % n_port)
 open(path, "w", encoding="utf-8").write(text)
-print("smartdns nodescriptions patched:", patched, "port default patched:", n_port, "duplicate descr removed:", n_desc)
+print("smartdns local port default patched: 53 -> 6053")
 PY
-    log "已关闭 SmartDNS 表格重复表头、移除设置区重复的「常规设置」说明行并设置默认本地端口 6053：${SD_JS}"
-else
-    warn "未找到 ${SD_JS}，跳过 SmartDNS 表格与默认端口修复"
-fi
+grep -q 'o.placeholder = 6053;' "${SD_JS}" || die "SmartDNS 默认本地端口未改为 6053：${SD_JS}"
+log "已设置 pymumu 版 SmartDNS 面板默认本地端口 6053（LuCI 中可见「启用 Web UI / Web UI 端口」选项与状态栏「打开 Web UI」按钮）：${SD_JS}"
 
 # ---------------------- 3c. Argon 登录页品牌 / 居中卡片 / 圆角 200% / 默认壁纸 -----
 step "配置 Argon 主题：登录页居中卡片、界面圆角 200%、显示 argon.svg 图标 + TypoGraphica 字标、壁纸来源 Bing"

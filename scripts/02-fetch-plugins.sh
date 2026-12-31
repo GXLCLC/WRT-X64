@@ -39,9 +39,8 @@ SRC_LOCAL[bandix-be]="${SRC_ROOT}/openwrt-bandix"
 # 候选源格式：仓库key:仓库内相对路径；small 优先于 pkgs
 # 注意：small-package 中 turboacc 实际路径为 other/lean/...，同时保留文档写的 others/lean/... 作为兜底
 ENTRIES=(
-  # 官方 Feeds 已收录的插件也登记备选源：仅当 Feeds 扫描缺失时才走第三方补漏
-  "luci-app-smartdns|luci-app-smartdns|small:luci-app-smartdns|pkgs:luci-app-smartdns"
-  "smartdns|smartdns|small:smartdns|pkgs:smartdns"
+  # SmartDNS 系列（smartdns / smartdns-ui / luci-app-smartdns）统一由阶段 2c / 2d
+  # 用本仓库 vendor/ 内置的 pymumu 原作者版本覆盖官方 feeds，不再登记第三方补漏源
   # AdGuardHome（adguardhome / luci-app-adguardhome）已内置到本仓库 vendor/，不再从上游拉取
   "mwan3|mwan3|small:mwan3"
   # Argon 主题强制使用上游最新 3.x（3.2.3 起配置页已内置，不再需要独立 luci-app-argon-config）
@@ -257,6 +256,28 @@ SD_UI_VER="$(sed -n 's/^SMARTDNS_WEBUI_SOURCE_VERSION:=[[:space:]]*//p' "${SD_FE
 [[ -n "${SD_VER}" && -n "${SD_COMMIT}" && -n "${SD_UI_VER}" ]] \
     || die "无法从 SmartDNS Makefile 解析核心/UI 版本（PKG_VERSION / PKG_SOURCE_VERSION / SMARTDNS_WEBUI_SOURCE_VERSION）"
 log "已替换 SmartDNS 打包定义：核心 ${SD_VER}（source commit ${SD_COMMIT}），webui commit ${SD_UI_VER}"
+
+# ------------------- 阶段 2d：SmartDNS 原作者 LuCI 面板（Web UI 开关与入口） ----------
+step "阶段 2d：替换官方 feeds 的 luci-app-smartdns 为 pymumu/luci-app-smartdns（提供 Web UI 开关 / 端口 / 打开入口 / 日志页）"
+SD_LUCI_FEED_DIR="${OPENWRT_ROOT}/feeds/luci/applications/luci-app-smartdns"
+SD_LUCI_VENDOR="${BUILDER_ROOT}/vendor/pymumu-luci-app-smartdns"
+[[ -d "${SD_LUCI_FEED_DIR}" ]] || die "未找到官方 Feeds 的 luci-app-smartdns 目录：${SD_LUCI_FEED_DIR}"
+[[ -f "${SD_LUCI_VENDOR}/Makefile" && -f "${SD_LUCI_VENDOR}/htdocs/luci-static/resources/view/smartdns/smartdns.js" ]] \
+    || die "缺少内置 pymumu/luci-app-smartdns 源码：${SD_LUCI_VENDOR}（请确认 vendor/pymumu-luci-app-smartdns 已随仓库提交）"
+rm -rf "${SD_LUCI_FEED_DIR}"
+mkdir -p "${SD_LUCI_FEED_DIR}"
+cp -a "${SD_LUCI_VENDOR}/." "${SD_LUCI_FEED_DIR}/"
+SD_LUCI_JS="${SD_LUCI_FEED_DIR}/htdocs/luci-static/resources/view/smartdns/smartdns.js"
+grep -q 'Open Web UI' "${SD_LUCI_JS}" && grep -q 'ui_port' "${SD_LUCI_JS}" \
+    || die "luci-app-smartdns 替换后缺少 Web UI 集成（Open Web UI / ui_port）：${SD_LUCI_JS}"
+[[ -f "${SD_LUCI_FEED_DIR}/root/usr/libexec/smartdns-status" \
+   && -f "${SD_LUCI_FEED_DIR}/root/usr/libexec/smartdns-call" \
+   && -f "${SD_LUCI_FEED_DIR}/htdocs/luci-static/resources/view/smartdns/log.js" ]] \
+    || die "luci-app-smartdns 替换后缺少状态辅助脚本或日志页面：${SD_LUCI_FEED_DIR}"
+# 状态辅助脚本需可执行（fs.exec 直接调用），显式补权限，避免 Windows 检出丢失可执行位
+chmod 755 "${SD_LUCI_FEED_DIR}/root/usr/libexec/smartdns-status" "${SD_LUCI_FEED_DIR}/root/usr/libexec/smartdns-call"
+SD_LUCI_VER="$(sed -n 's/^PKG_VERSION:=[[:space:]]*//p' "${SD_LUCI_FEED_DIR}/Makefile" | head -n 1)"
+log "已替换 luci-app-smartdns 为 pymumu 版（${SD_LUCI_VER:-unknown}）：LuCI 状态栏显示「打开 Web UI」按钮，常规设置提供「启用 Web UI / Web UI 端口」选项与日志页"
 
 # ------------------- 阶段 3：结果汇总 ----------------------------------------
 if [[ "${#FAILED[@]}" -gt 0 ]]; then
