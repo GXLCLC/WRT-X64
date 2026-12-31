@@ -112,7 +112,7 @@ src-git routing  https://github.com/openwrt/routing.git;openwrt-25.12
 - **全锥形 NAT**：`patches/fullcone/` 针对 libnftnl 1.3.1、nftables 1.1.6、firewall4 注入 fullcone 支持；`vendor/fullconenat-nft` 基于上游 `07d93b6` 并已适配 Linux 6.12 函数签名、端口范围/标志、去除 `-Werror`，同时修复单 conntrack notifier 槽位冲突（`nft_fullcone` 不再注册/注销 conntrack notifier，改用惰性回收）。
 - **AdGuardHome**：`vendor/` 内置核心 1.0.3 与 kenzok8 面板；修复 `enable_switch.htm` 缺少 `cbi.cbe.*` 导致保存后删除 `enabled` 的问题（改用 `Value` 持久化 + reload trigger）；重定向模式合并为 `dnsmasq-upstream` / `exchange`，移除 iptables 劫持、`firewall.start` 与防火墙重载触发；默认前缀补丁见 `/usr/share/nftables.d/chain-post/dstnat/30-dns-hijack.nft`。
 - **SmartDNS / Argon / DDNSTO**：修补 SmartDNS 状态轮询（`Promise.all` 数组误判）与重复说明行；Argon 同步上游 3.2.3 并覆盖登录图标；DDNSTO 将 `.max-w-5xl` 宽度限制改为 `none`。
-- **带宽监控**：`display.js` 的 `loadOUI()` 改为不再请求外网；`nlbwmon-action` 控制套接字无响应时自动重启 nlbwmon；nlbwmon init 自动追加 WAN IPv6 `/64` 子网；`91-lan-ipv6-prefix` 热插拔按默认路由前缀维护 `br-lan` 的 `/64` 地址并重载 nlbwmon。注意 nlbwmon 只统计 WAN 侧会话，对比 Bandix 应看 `w_*` 而非含 LAN 的 `t_*`。
+- **带宽监控**：`display.js` 的 `loadOUI()` 改为不再请求外网；`nlbwmon-action` 控制套接字无响应时自动重启 nlbwmon；nlbwmon init 自动追加 WAN IPv6 `/64` 子网；`91-lan-ipv6-prefix` 热插拔按默认路由前缀维护 `br-lan` 的 `/64` 地址并重载 nlbwmon。Bandix 默认 `offline_timeout=120s`、开启邻居表周期清理（`traffic_neighbor_flush_enable=1`、`traffic_neighbor_flush_interval=120s`），避免 STALE 邻居条目导致离线设备一直显示在线。注意 nlbwmon 只统计 WAN 侧会话，对比 Bandix 应看 `w_*` 而非含 LAN 的 `t_*`。
 - **配置增删插件**：编辑 [config/X86_64.config](config/X86_64.config)（`CONFIG_PACKAGE_<包名>=y`）；非 Feeds 包需在 [scripts/02-fetch-plugins.sh](scripts/02-fetch-plugins.sh) 的 `ENTRIES` 中补充候选源。
 
 ## 八、注意事项

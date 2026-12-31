@@ -674,6 +674,17 @@ if uci -q get nlbwmon.@nlbwmon[0] >/dev/null 2>&1; then
     uci -q commit nlbwmon
 fi
 
+# Bandix 流量监控：默认开启邻居表周期清理（每 120s flush br-lan 的 IPv4/IPv6 邻居表），
+# 离线判定阈值 120s。原因：Bandix 0.12.12 只要邻居表中存在非 FAILED 条目（含 STALE）就刷新
+# last_online_ts，而 Linux 会长期保留 STALE 条目，导致离线设备一直显示在线；定期清理后
+# 离线设备不再被刷新，约 2~4 分钟内转为离线。
+if uci -q get bandix.traffic >/dev/null 2>&1; then
+    uci -q set bandix.traffic.offline_timeout='120'
+    uci -q set bandix.traffic.traffic_neighbor_flush_enable='1'
+    uci -q set bandix.traffic.traffic_neighbor_flush_interval='120'
+    uci -q commit bandix
+fi
+
 # TCP 拥塞控制默认 BBR
 sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1
 sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1
@@ -1402,6 +1413,7 @@ log "主题默认：Argon 登录页样式=居中卡片、界面圆角=200%、品
 log "防火墙默认：输入+出站+转发=ACCEPT；firewall4 已打全锥形 NAT 补丁（默认 fullcone='1'，nftables fullcone 表达式 + kmod-nft-fullcone）；tcpcca 由 sysctl 实现 BBR；系统默认 TCP 拥塞控制=BBR"
 log "IPv6 统计修复：/etc/hotplug.d/iface/91-lan-ipv6-prefix 按 WAN IPv6 前缀维护 br-lan 全局 /64 并重载 nlbwmon（Bandix 识别 LAN IPv6 网段 + nlbwmon 统计 IPv6 流量）"
 log "带宽监控修复：nlbwmon display.js 的 loadOUI() 不再请求外网 OUI 数据库（修复页面 SyntaxError 无法渲染）；nlbwmon-action 查询前探测控制套接字，失败时自动重启 nlbwmon 并重试；nlbwmon init 自动追加 WAN IPv6 /64 本地子网（修复 IPv6 流量漏计）"
+log "Bandix 默认：offline_timeout=120s、邻居表周期清理=开（traffic_neighbor_flush_interval=120s），避免 STALE 邻居条目导致离线设备一直显示在线"
 log "SmartDNS 默认：上游=阿里/腾讯/114/广西联通(221.7.128.68)（已移除 1.1.1.1）；域名预加载=1 / 缓存过期服务=0 / 缓存大小=7777777 / 持久化缓存=0 / 域名 TTL 最小=120 最大=3600；nlbwmon 刷新间隔=30s"
 log "AdGuardHome 默认：无自定义域名（rewrites=[]）；EDNS 客户端子网=开、DNSSEC=开、缓存大小=7777777 字节、覆盖最小 TTL=120s、覆盖最大 TTL=3600s、乐观缓存=关；私有反向 DNS 解析器=开、客户端 IP 地址反向查找=开、私有反向 DNS 服务器自动指向本机 dnsmasq（dnsmasq-upstream=127.0.0.1:53，exchange=127.0.0.1:<dnsmasq端口>）；默认重定向模式=dnsmasq-upstream（作为 dnsmasq 上游服务器）"
 log "DNS 防绕过：fw4 nftables 将 LAN 侧全部 53 端口请求（IPv4/IPv6、UDP/TCP）透明重定向到本机 dnsmasq:53；DHCP option 6 显式通告 LAN IP=${LAN_IP}"
